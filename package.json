@@ -1,0 +1,15 @@
+{
+  "description": "Kho Áo Dài — PWA quản lý kho áo dài trên Cloudflare Workers + D1 (+ R2 tùy chọn)",
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  },
+  "name": "khoaodai",
+  "private": true,
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev --local",
+    "test": "node --test test/parser.test.mjs test/api.test.mjs"
+  },
+  "type": "module",
+  "version": "1.0.0"
+}

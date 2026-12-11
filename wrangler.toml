@@ -1,0 +1,29 @@
+# Kho Áo Dài — cấu hình Cloudflare Worker + D1 (+ R2 tùy chọn)
+# Xem README.md để biết cách tạo D1 và điền database_id bên dưới.
+name = "khoaodai"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+
+# Giao diện PWA tĩnh trong thư mục public/, API /api/* đi qua Worker
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = ["/api/*"]
+
+# Cơ sở dữ liệu D1 (bắt buộc) — tạo bằng: npx wrangler d1 create khoaodai-db
+# rồi dán database_id mà lệnh in ra vào dòng dưới.
+[[d1_databases]]
+binding = "DB"
+database_name = "khoaodai-db"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+
+# Lưu ảnh mẫu trên R2 (TÙY CHỌN).
+# Bật R2 trên Cloudflare có thể yêu cầu thêm phương thức thanh toán (checkout),
+# dù gói miễn phí 10GB thường không bị tính tiền ở quy mô shop nhỏ.
+# Nếu chưa muốn thêm thẻ: cứ để nguyên các dòng dưới bị comment —
+# app tự lưu ảnh đã nén vào D1, vẫn chạy đầy đủ.
+# Khi đã tạo bucket (npx wrangler r2 bucket create khoaodai-images),
+# bỏ dấu # ở 3 dòng dưới rồi deploy lại.
+# [[r2_buckets]]
+# binding = "IMAGES"
+# bucket_name = "khoaodai-images"

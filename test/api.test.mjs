@@ -1,0 +1,166 @@
+/* Test API Worker bằng D1 giả lập trên node:sqlite (cùng SQL với D1 thật). */
+import { test, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import worker from '../src/index.js';
+
+function makeD1() {
+  const db = new DatabaseSync(':memory:');
+  const wrap = (sql, params = []) => ({
+    bind: (...p) => wrap(sql, p.map((v) => (v instanceof Uint8Array ? Buffer.from(v) : v))),
+    async first() { return db.prepare(sql).get(...params) ?? null; },
+    async all() { return { results: db.prepare(sql).all(...params) }; },
+    async run() {
+      const r = db.prepare(sql).run(...params);
+      return { meta: { last_row_id: Number(r.lastInsertRowid), changes: Number(r.changes) } };
+    },
+    _sql: sql, _params: params,
+  });
+  return {
+    prepare: (sql) => wrap(sql),
+    async batch(stmts) {
+      db.exec('BEGIN');
+      try {
+        const out = [];
+        for (const s of stmts) out.push(await s.run());
+        db.exec('COMMIT');
+        return out;
+      } catch (e) { db.exec('ROLLBACK'); throw e; }
+    },
+  };
+}
+
+const env = { DB: makeD1() }; // không có IMAGES -> ảnh lưu D1 (fallback không cần thẻ R2)
+let ownerCookie = '', staffCookie = '';
+
+async function call(method, path, body, cookie) {
+  const res = await worker.fetch(new Request('http://localhost' + path, {
+    method,
+    headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  }), env);
+  const setCookie = res.headers.get('set-cookie');
+  const text = await res.text();
+  let data = null;
+  try { data = JSON.parse(text); } catch { /* csv */ }
+  return { status: res.status, data, text, cookie: setCookie ? setCookie.split(';')[0] : cookie };
+}
+
+before(async () => {
+  const st = await call('GET', '/api/status');
+  assert.equal(st.data.setupRequired, true);
+  const setup = await call('POST', '/api/setup',
+    { username: 'chu', password: 'matkhau1', displayName: 'Chủ shop' });
+  assert.equal(setup.status, 201);
+  assert.equal(setup.data.user.role, 'owner');
+  ownerCookie = setup.cookie;
+});
+
+test('setup lần hai bị chặn, chưa đăng nhập bị chặn', async () => {
+  const again = await call('POST', '/api/setup', { username: 'x', password: 'matkhau1' });
+  assert.equal(again.status, 409);
+  const noAuth = await call('GET', '/api/products');
+  assert.equal(noAuth.status, 401);
+});
+
+test('nhập hàng nhiều size chung số mẫu + ảnh fallback D1', async () => {
+  const img = 'data:image/jpeg;base64,' + Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64');
+  const r = await call('POST', '/api/import', {
+    name: 'Áo Dài Lụa Sen', colorName: 'Đen', colorHex: '#222222',
+    sizes: [{ size: 'S', qty: 10 }, { size: 'M', qty: 20 }, { size: 'L', qty: 30 }],
+    costPrice: 300000, salePrice: 500000, shelf: 2, tier: 3, slot: 5, imageDataUrl: img,
+  }, ownerCookie);
+  assert.equal(r.status, 201);
+  assert.equal(r.data.totalQty, 60);
+  assert.deepEqual(r.data.products.map((p) => p.code).sort(),
+    ['AD101-DE-L', 'AD101-DE-M', 'AD101-DE-S']);
+  assert.equal(r.data.products[0].location, 'K02-T3-O05');
+  assert.ok(r.data.products[0].imageId);
+  const imgRes = await worker.fetch(new Request(
+    'http://localhost/api/images/' + r.data.products[0].imageId,
+    { headers: { cookie: ownerCookie } }), env);
+  assert.equal(imgRes.status, 200);
+});
+
+test('nhập thêm cùng mẫu+màu gộp vào mã cũ', async () => {
+  const r = await call('POST', '/api/import', {
+    name: 'Áo Dài Lụa Sen', colorName: 'Đen',
+    sizes: [{ size: 'M', qty: 5 }, { size: 'XL', qty: 4 }],
+    costPrice: 310000, salePrice: 520000, shelf: 2, tier: 3, slot: 5,
+  }, ownerCookie);
+  assert.equal(r.status, 201);
+  const m = r.data.products.find((p) => p.size === 'M');
+  assert.equal(m.code, 'AD101-DE-M');
+  assert.equal(m.quantity, 25);
+  assert.ok(r.data.products.find((p) => p.code === 'AD101-DE-XL'));
+});
+
+test('bán trừ tồn + lãi, bán quá tồn bị chặn, hoàn tác khôi phục', async () => {
+  const sell = await call('POST', '/api/sell',
+    { items: [{ code: 'AD101-DE-M', qty: 2 }, { code: 'AD101-DE-S', qty: 1 }] }, ownerCookie);
+  assert.equal(sell.status, 200);
+  assert.equal(sell.data.revenue, 2 * 520000 + 500000);
+  assert.ok(sell.data.profit > 0);
+
+  const over = await call('POST', '/api/sell', { items: [{ code: 'AD101-DE-S', qty: 999 }] }, ownerCookie);
+  assert.equal(over.status, 400);
+
+  const undo = await call('POST', '/api/sell/undo', {}, ownerCookie);
+  assert.equal(undo.status, 200);
+  const list = await call('GET', '/api/products', null, ownerCookie);
+  assert.equal(list.data.products.find((p) => p.code === 'AD101-DE-M').quantity, 25);
+  assert.equal(list.data.products.find((p) => p.code === 'AD101-DE-S').quantity, 10);
+});
+
+test('trả hàng cộng tồn', async () => {
+  const r = await call('POST', '/api/return', { code: 'AD101-DE-L', qty: 1 }, ownerCookie);
+  assert.equal(r.status, 200);
+  assert.equal(r.data.quantity, 31);
+});
+
+test('nhân viên không thấy giá mua/lãi ở bất kỳ API nào', async () => {
+  const create = await call('POST', '/api/users',
+    { username: 'nhanvien', password: 'matkhau2', displayName: 'Nhân viên', role: 'staff' }, ownerCookie);
+  assert.equal(create.status, 201);
+  const login = await call('POST', '/api/login', { username: 'nhanvien', password: 'matkhau2' });
+  assert.equal(login.status, 200);
+  staffCookie = login.cookie;
+
+  const products = await call('GET', '/api/products', null, staffCookie);
+  assert.ok(products.data.products.length > 0);
+  for (const p of products.data.products) assert.equal('costPrice' in p, false);
+
+  const sell = await call('POST', '/api/sell', { items: [{ code: 'AD101-DE-L', qty: 1 }] }, staffCookie);
+  assert.equal(sell.status, 200);
+  assert.equal('profit' in sell.data, false);
+
+  const reports = await call('GET', '/api/reports', null, staffCookie);
+  assert.equal('profit' in reports.data.today, false);
+  assert.equal('valueCost' in reports.data.totals, false);
+
+  const movements = await call('GET', '/api/movements', null, staffCookie);
+  for (const m of movements.data.movements) assert.equal('unitCost' in m, false);
+
+  const exp = await call('GET', '/api/export/products.csv', null, staffCookie);
+  assert.equal(exp.status, 403);
+  const adjust = await call('POST', '/api/products/1/adjust', { delta: 1 }, staffCookie);
+  assert.equal(adjust.status, 403);
+});
+
+test('báo cáo + xuất CSV cho chủ shop', async () => {
+  const reports = await call('GET', '/api/reports', null, ownerCookie);
+  assert.equal(reports.status, 200);
+  assert.ok(reports.data.totals.qty > 0);
+  assert.ok('profit' in reports.data.today);
+  const csv = await call('GET', '/api/export/products.csv', null, ownerCookie);
+  assert.equal(csv.status, 200);
+  assert.ok(csv.text.includes('AD101-DE-M'));
+  assert.ok(csv.text.includes('Giá mua'));
+  const csv2 = await call('GET', '/api/export/movements.csv', null, ownerCookie);
+  assert.ok(csv2.text.includes('Nhập'));
+});
+
+test('sai mật khẩu bị từ chối', async () => {
+  const r = await call('POST', '/api/login', { username: 'chu', password: 'sai-roi' });
+  assert.equal(r.status, 401);
+});

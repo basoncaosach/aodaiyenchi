@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Kho Áo Dài</title>
+<meta name="description" content="Quản lý kho áo dài: xuất nhập, giá mua/bán, vị trí kệ, quét QR trừ kho, nhập bằng giọng nói.">
+<meta name="theme-color" content="#0b0b0f">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Kho Áo Dài">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<div id="app">
+  <!-- Màn đăng nhập / thiết lập -->
+  <section id="auth-screen" class="auth-screen" hidden>
+    <div class="auth-card">
+      <div class="auth-logo" aria-hidden="true">
+        <svg viewBox="0 0 64 64"><path d="M32 6c3 0 5 2 5 5l6 8 7 34c.4 2-1 4-3 4H17c-2 0-3.4-2-3-4l7-34 6-8c0-3 2-5 5-5z" fill="currentColor" opacity=".92"/><path d="M21 30h22" stroke="#fff" stroke-width="3" stroke-linecap="round" opacity=".65"/></svg>
+      </div>
+      <h1>Kho Áo Dài</h1>
+      <p id="auth-subtitle">Đăng nhập để quản lý kho</p>
+      <form id="auth-form">
+        <label id="auth-name-wrap" hidden>Tên hiển thị
+          <input id="auth-name" autocomplete="name" placeholder="Ví dụ: Chị Lan">
+        </label>
+        <label>Tên đăng nhập
+          <input id="auth-username" autocomplete="username" autocapitalize="none" required placeholder="Ví dụ: chu-shop">
+        </label>
+        <label>Mật khẩu
+          <input id="auth-password" type="password" autocomplete="current-password" required placeholder="••••••••">
+        </label>
+        <p id="auth-error" class="form-error" hidden></p>
+        <button id="auth-submit" class="btn-primary" type="submit">Đăng nhập</button>
+      </form>
+      <p class="auth-note" id="auth-note"></p>
+    </div>
+  </section>
+
+  <!-- App chính -->
+  <div id="main-screen" hidden>
+    <header class="topbar">
+      <div>
+        <h1 id="page-title">Tổng quan</h1>
+        <p id="page-subtitle">Kho áo dài của shop</p>
+      </div>
+      <button id="user-chip" class="user-chip" type="button" title="Tài khoản"></button>
+    </header>
+
+    <main id="pages">
+      <section class="page" data-page="home"></section>
+      <section class="page" data-page="stock" hidden></section>
+      <section class="page" data-page="sell" hidden></section>
+      <section class="page" data-page="import" hidden></section>
+      <section class="page" data-page="reports" hidden></section>
+    </main>
+
+    <nav class="tabbar" aria-label="Điều hướng chính">
+      <button data-tab="home" class="tab active" type="button"><span class="tab-icon">⌂</span>Tổng quan</button>
+      <button data-tab="stock" class="tab" type="button"><span class="tab-icon">▦</span>Kho</button>
+      <button data-tab="sell" class="tab" type="button"><span class="tab-icon">⌗</span>Quét &amp; Bán</button>
+      <button data-tab="import" class="tab" type="button"><span class="tab-icon">＋</span>Nhập hàng</button>
+      <button data-tab="reports" class="tab" type="button"><span class="tab-icon">▥</span>Báo cáo</button>
+    </nav>
+  </div>
+
+  <!-- Sheet / modal dùng chung -->
+  <div id="sheet-backdrop" class="sheet-backdrop" hidden>
+    <div class="sheet" role="dialog" aria-modal="true">
+      <div class="sheet-handle"></div>
+      <div id="sheet-content"></div>
+    </div>
+  </div>
+  <div id="toast" class="toast" hidden></div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jsqr/1.4.0/jsQR.min.js"></script>
+<script src="/parser.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>
