@@ -88,7 +88,7 @@ chạy lần đầu.
    thư mục gốc `/`. Bấm **Save and Deploy**.
 4. Từ đó mỗi lần đẩy code lên nhánh chính, Cloudflare tự deploy bản mới.
 
-Xong sẽ có link dạng `https://khoaodai.<tên-tài-khoản>.workers.dev`.
+Xong sẽ có link dạng `https://aodaiyenchi.<tên-tài-khoản>.workers.dev`.
 Mở link trên điện thoại:
 
 1. **Tạo tài khoản chủ shop** ở màn thiết lập lần đầu (chỉ hiện một lần).

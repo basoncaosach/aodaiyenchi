@@ -1,7 +1,7 @@
 # Kho Áo Dài — cấu hình Cloudflare Worker + D1 (+ R2 tùy chọn)
 # D1 khoaodai-db đã được tạo sẵn trên tài khoản Cloudflare của shop
 # (2026-12-11), database_id khai bên dưới. Xem README.md.
-name = "khoaodai"
+name = "aodaiyenchi"
 main = "src/index.js"
 compatibility_date = "2025-01-01"
 
