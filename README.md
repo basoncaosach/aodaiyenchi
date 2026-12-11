@@ -74,37 +74,19 @@ Lần đầu mở sẽ hiện màn tạo tài khoản chủ shop.
 Vào <https://dash.cloudflare.com/sign-up>, đăng ký bằng email, xác nhận email.
 Gói miễn phí đủ dùng cho shop nhỏ, không cần thẻ cho Workers + D1.
 
-### Bước 2 — Cài công cụ và đăng nhập
+### Bước 2 — Deploy thẳng từ GitHub (chỉ cần điện thoại)
 
-Trên máy tính có Node.js, trong thư mục code này:
+Cơ sở dữ liệu D1 `khoaodai-db` đã được tạo sẵn trên tài khoản Cloudflare của
+shop và `database_id` đã khai trong `wrangler.toml`. App tự tạo bảng khi
+chạy lần đầu.
 
-```bash
-npm install
-npx wrangler login     # mở trình duyệt để đăng nhập Cloudflare, bấm Allow
-```
-
-### Bước 3 — Tạo cơ sở dữ liệu D1
-
-```bash
-npx wrangler d1 create khoaodai-db
-```
-
-Lệnh in ra một đoạn cấu hình có `database_id = "xxxxxxxx-..."`. Mở file
-`wrangler.toml`, thay dòng:
-
-```toml
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
-```
-
-bằng mã thật vừa nhận. (`database_id` không phải mật khẩu, để trong code/GitHub
-được.) Không cần tạo bảng — app tự tạo khi chạy lần đầu. Muốn xem schema thì
-mở `schema.sql`.
-
-### Bước 4 — Deploy
-
-```bash
-npm run deploy
-```
+1. Vào Cloudflare Dashboard → **Workers & Pages** → **Create application**
+   → **Get started** ở mục **Import a repository**.
+2. Chọn GitHub, cấp quyền cho Cloudflare nếu được hỏi, rồi chọn repo
+   `basoncaosach/khoaodai`, nhánh chính `main`.
+3. Build command để trống, deploy command: `npx wrangler deploy`,
+   thư mục gốc `/`. Bấm **Save and Deploy**.
+4. Từ đó mỗi lần đẩy code lên nhánh chính, Cloudflare tự deploy bản mới.
 
 Xong sẽ có link dạng `https://khoaodai.<tên-tài-khoản>.workers.dev`.
 Mở link trên điện thoại:
@@ -113,16 +95,6 @@ Mở link trên điện thoại:
 2. Thêm vào màn hình chính: Android/Chrome bấm menu ⋮ → “Thêm vào màn hình chính”;
    iPhone/Safari bấm Chia sẻ → “Thêm vào MH chính”. Sau đó mở như app thường.
 3. Vào biểu tượng tài khoản góc trên để tạo thêm tài khoản nhân viên nếu cần.
-
-### Bước 5 (khuyên dùng) — Nối GitHub để push code là tự deploy
-
-Code ở repo `basoncaosach/khoaodai`. Sau lần deploy đầu bằng lệnh ở Bước 4:
-
-1. Vào Cloudflare Dashboard → **Workers & Pages** → chọn Worker `khoaodai`
-   → **Settings** → **Builds** → **Connect** → chọn GitHub và repo `khoaodai`.
-2. Build command để trống, deploy command: `npx wrangler deploy`, thư mục gốc `/`.
-3. Từ đó mỗi lần đẩy code lên nhánh chính, Cloudflare tự deploy bản mới.
-   Nhớ commit `wrangler.toml` đã điền `database_id` thật.
 
 ## Ảnh mẫu và R2 (lưu ý thẻ thanh toán)
 
@@ -157,8 +129,9 @@ rồi bỏ dấu `#` ở 3 dòng `[[r2_buckets]]` trong `wrangler.toml` và depl
   Chia sẻ → In), chọn đúng khổ giấy, tỉ lệ 100%.
 - **Sao lưu:** tab Báo cáo → tải CSV tồn kho + lịch sử, giữ một bản ngoài app
   (Google Drive, máy tính…). Nên làm định kỳ, ví dụ cuối mỗi tháng bán hàng.
-  Sao lưu toàn bộ D1 bằng lệnh:
-  `npx wrangler d1 export khoaodai-db --remote --output=sao-luu.sql`
+  Sao lưu toàn bộ D1 bằng lệnh (thay `<tên-d1>` bằng tên database hiện trong
+  Cloudflare Dashboard → Storage & databases → D1):
+  `npx wrangler d1 export <tên-d1> --remote --output=sao-luu.sql`
 
 ## Chi phí và hạn mức miễn phí
 
@@ -169,8 +142,9 @@ hạn mức mới cần nâng gói Workers Paid (khoảng 5 USD/tháng).
 
 ## Xử lý sự cố thường gặp
 
-- **Deploy báo lỗi `database_id`:** chưa thay `REPLACE_WITH_D1_DATABASE_ID` trong
-  `wrangler.toml` bằng mã thật từ Bước 3.
+- **Deploy báo lỗi liên quan D1:** kiểm tra `wrangler.toml` còn khai binding
+  `DB` với đúng `database_name`/`database_id` của D1 `khoaodai-db` và deploy
+  command là `npx wrangler deploy`.
 - **Camera/micro không mở:** kiểm tra đã cấp quyền cho trình duyệt và đang mở
   link `https://...workers.dev` (không phải file tải về). Firefox không hỗ trợ
   nói trực tiếp trong app — dùng mic bàn phím như hướng dẫn ở trên.

@@ -1,5 +1,6 @@
 # Kho Áo Dài — cấu hình Cloudflare Worker + D1 (+ R2 tùy chọn)
-# Xem README.md để biết cách tạo D1 và điền database_id bên dưới.
+# D1 khoaodai-db đã được tạo sẵn trên tài khoản Cloudflare của shop
+# (2026-12-11), database_id khai bên dưới. Xem README.md.
 name = "khoaodai"
 main = "src/index.js"
 compatibility_date = "2025-01-01"
@@ -10,12 +11,11 @@ directory = "./public"
 binding = "ASSETS"
 run_worker_first = ["/api/*"]
 
-# Cơ sở dữ liệu D1 (bắt buộc) — tạo bằng: npx wrangler d1 create khoaodai-db
-# rồi dán database_id mà lệnh in ra vào dòng dưới.
+# Cơ sở dữ liệu D1 (bắt buộc) — database khoaodai-db đã tạo sẵn.
 [[d1_databases]]
 binding = "DB"
 database_name = "khoaodai-db"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "856097aa-6e76-4295-8cde-00ac80d059c6"
 
 # Lưu ảnh mẫu trên R2 (TÙY CHỌN).
 # Bật R2 trên Cloudflare có thể yêu cầu thêm phương thức thanh toán (checkout),
