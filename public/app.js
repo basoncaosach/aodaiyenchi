@@ -521,6 +521,66 @@ function sizeRowHtml(size = 'M', qty = '') {
     <button class="icon-btn" type="button" data-action="size-remove" aria-label="Xóa dòng size">✕</button>
   </div>`;
 }
+
+/* ---------- cảnh báo trùng tên khi nhập hàng ---------- */
+// Chuẩn hoá để so khớp: bỏ dấu, đ->d, thường hoá, gộp khoảng trắng/dấu câu.
+// Nhờ vậy "Áo Dài Lụa Sen", "ao dai lua sen" và "ÁO  DÀI LỤA SEN" được coi là một.
+function normalizeName(s) {
+  return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ').trim().replace(/\s+/g, ' ');
+}
+function nameSimilarity(a, b) {
+  const ta = new Set(a.split(' ').filter(Boolean));
+  const tb = new Set(b.split(' ').filter(Boolean));
+  if (!ta.size || !tb.size) return 0;
+  const common = [...ta].filter((t) => tb.has(t)).length;
+  return common / Math.max(ta.size, tb.size);
+}
+// Trả về { exact: [...], similar: [...] } — mỗi phần tử là một nhóm mẫu+màu đã có trong kho.
+function findDuplicateGroups(name, colorName) {
+  const nName = normalizeName(name); const nColor = normalizeName(colorName);
+  if (!nName) return { exact: [], similar: [] };
+  const groups = new Map();
+  for (const p of state.products) {
+    const key = normalizeName(p.name) + '|' + normalizeName(p.colorName);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(p);
+  }
+  const exact = []; const similar = [];
+  for (const items of groups.values()) {
+    const p0 = items[0];
+    const gName = normalizeName(p0.name); const gColor = normalizeName(p0.colorName);
+    if (gName === nName && gColor === nColor) exact.push(items);
+    else if (gName === nName || nameSimilarity(gName, nName) >= 0.6) similar.push(items);
+  }
+  return { exact, similar: similar.slice(0, 3) };
+}
+function duplicateGroupLine(items) {
+  const p0 = items[0];
+  const stock = items.map((p) => `${p.size}: ${p.quantity}`).join(' · ');
+  return `<strong>${esc(p0.name)}</strong> — ${esc(p0.colorName)} · tồn ${esc(stock)}`
+    + ` · ${fmt(p0.salePrice)}${p0.location ? ' · ' + esc(p0.location) : ''}`
+    + `<br><span class="muted small">${items.map((p) => esc(p.code)).join(', ')}</span>`;
+}
+function duplicateWarningHtml(name, colorName) {
+  const { exact, similar } = findDuplicateGroups(name, colorName);
+  if (!exact.length && !similar.length) return '';
+  let html = '';
+  if (exact.length) {
+    html += `<div class="dup-warning"><strong>⚠️ Đã có sản phẩm trùng tên và màu trong kho</strong>`
+      + exact.map((g) => `<p>${duplicateGroupLine(g)}</p>`).join('')
+      + `<p>Nếu bấm duyệt, app sẽ <strong>cộng thêm số lượng vào mã cũ</strong> và giữ nguyên mã QR đã in, không tạo mã trùng. `
+      + `Nếu đây là mẫu khác, hãy bấm “Sửa lại” và đổi tên mẫu cho khác đi.</p></div>`;
+  }
+  if (similar.length) {
+    html += `<div class="dup-warning similar"><strong>Có mẫu tên giống trong kho — kiểm tra kẻo nhập trùng</strong>`
+      + similar.map((g) => `<p>${duplicateGroupLine(g)}</p>`).join('')
+      + `<p>Trùng tên nhưng khác màu thì app giữ chung số mẫu, tạo mã màu mới. Tên chỉ gần giống thì app tạo mẫu mới.</p></div>`;
+  }
+  return html;
+}
+
 function renderImport() {
   $('.page[data-page="import"]').innerHTML = `
     <div class="card">
@@ -540,7 +600,8 @@ function renderImport() {
     </div>
     <form id="import-form" class="card form-grid">
       <div><h2>Nhập tay</h2><p class="sub" style="margin-bottom:0">Điền form rồi xem lại trước khi lưu.</p></div>
-      <label>Tên mẫu<input name="name" placeholder="Ví dụ: Áo Dài Lụa Sen" required></label>
+      <label>Tên mẫu<input name="name" id="import-name" placeholder="Ví dụ: Áo Dài Lụa Sen" required></label>
+      <div id="dup-hint"></div>
       <label>Màu vải (nhập tay tự do, không giới hạn bảng màu)
         <input name="colorName" id="import-color" placeholder="Ví dụ: Xanh ngọc, Hồng phấn, Tím Huế…" required></label>
       <div>
@@ -584,9 +645,13 @@ function renderImport() {
     </form>`;
 
   $('#mic-btn').addEventListener('click', startVoice);
+  const updateDupHint = () => {
+    $('#dup-hint').innerHTML = duplicateWarningHtml($('#import-name').value, $('#import-color').value);
+  };
+  $('#import-name').addEventListener('input', updateDupHint);
   $('#import-color').addEventListener('input', (e) => {
     $('#import-color-hex').value = guessColorHex(e.target.value);
-    markSwatch();
+    markSwatch(); updateDupHint();
   });
   $('#import-color-hex').addEventListener('input', markSwatch);
   $('#import-photo-input').addEventListener('change', async (e) => {
@@ -714,10 +779,12 @@ function openReview(draft, parsed) {
       ${row('Giá bán', draft.salePrice ? fmt(draft.salePrice) : null)}
       ${row('Vị trí kho', location)}
     </div>
+    ${duplicateWarningHtml(draft.name, draft.colorName)}
     ${missing.length ? `<p style="margin:14px 0 0"><span class="chip warn">Còn thiếu: ${esc(missing.join(', '))}</span></p>` : ''}
     <div class="form-grid" style="margin-top:18px">
       <button class="btn-primary" id="approve-import" ${!draft.name || !draft.colorName || !draft.sizes.length ? 'disabled' : ''}>
-        ✓ Duyệt &amp; lưu vào kho</button>
+        ${findDuplicateGroups(draft.name, draft.colorName).exact.length
+          ? '✓ Duyệt — cộng vào mã cũ' : '✓ Duyệt &amp; lưu vào kho'}</button>
       <div class="btn-row">
         <button class="btn-secondary" data-action="close-sheet">✏️ Sửa lại</button>
         <button class="btn-secondary" data-action="voice-again">🎤 Nói lại</button>

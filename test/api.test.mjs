@@ -95,6 +95,30 @@ test('nhập thêm cùng mẫu+màu gộp vào mã cũ', async () => {
   assert.ok(r.data.products.find((p) => p.code === 'AD101-DE-XL'));
 });
 
+test('trùng tên bỏ dấu/hoa-thường vẫn gộp vào mã cũ; trùng tên khác màu giữ chung số mẫu', async () => {
+  const first = await call('POST', '/api/import', {
+    name: 'Áo Dài Gấm Hoa', colorName: 'Đỏ',
+    sizes: [{ size: 'M', qty: 5 }], costPrice: 200000, salePrice: 400000, shelf: 1, tier: 1, slot: 1,
+  }, ownerCookie);
+  assert.equal(first.status, 201);
+  const again = await call('POST', '/api/import', {
+    name: 'ao dai gam hoa', colorName: 'do',
+    sizes: [{ size: 'M', qty: 2 }], costPrice: 200000, salePrice: 400000, shelf: 1, tier: 1, slot: 1,
+  }, ownerCookie);
+  assert.equal(again.status, 201);
+  assert.equal(again.data.mergedIntoExisting, true);
+  assert.equal(again.data.products[0].code, first.data.products[0].code);
+  assert.equal(again.data.products[0].quantity, 7);
+  const otherColor = await call('POST', '/api/import', {
+    name: 'Áo Dài Lụa Sen', colorName: 'Hồng',
+    sizes: [{ size: 'M', qty: 3 }], costPrice: 300000, salePrice: 500000, shelf: 2, tier: 3, slot: 6,
+  }, ownerCookie);
+  assert.equal(otherColor.status, 201);
+  assert.equal(otherColor.data.modelNo, 101);
+  assert.ok(otherColor.data.products[0].code.startsWith('AD101-'));
+  assert.deepEqual(otherColor.data.sameNameOtherColors, ['Đen']);
+});
+
 test('bán trừ tồn + lãi, bán quá tồn bị chặn, hoàn tác khôi phục', async () => {
   const sell = await call('POST', '/api/sell',
     { items: [{ code: 'AD101-DE-M', qty: 2 }, { code: 'AD101-DE-S', qty: 1 }] }, ownerCookie);

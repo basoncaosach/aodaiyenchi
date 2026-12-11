@@ -198,3 +198,9 @@ input[type=color].color-input{width:46px;height:42px;padding:3px;border-radius:1
 .label-item{background:#fff;color:#111;border:1px dashed #bbb;border-radius:8px;padding:7px;
   display:flex;gap:8px;align-items:center;font-size:11px;line-height:1.3}
 .label-item canvas{width:52px;height:52px}
+
+.dup-warning{margin-top:14px;padding:13px 15px;border-radius:16px;font-size:14px;line-height:1.5;
+  background:rgba(217,119,6,.13);border:1px solid rgba(217,119,6,.45)}
+.dup-warning.similar{background:rgba(59,130,246,.10);border-color:rgba(59,130,246,.40)}
+.dup-warning p{margin:8px 0 0}
+#dup-hint:empty{display:none}

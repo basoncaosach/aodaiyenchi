@@ -2,6 +2,14 @@
    Dữ liệu: D1 (binding DB). Ảnh: R2 (binding IMAGES) nếu có, không thì lưu D1. */
 import { ICONS } from './icons.js';
 
+// Chuẩn hoá tên/màu để so khớp trùng: bỏ dấu, đ->d, thường hoá, gộp khoảng trắng.
+// (lower() của SQLite chỉ xử lý ASCII nên "Áo" và "áo" không khớp nhau nếu so trong SQL.)
+export function normalizeName(s) {
+  return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ').trim().replace(/\s+/g, ' ');
+}
+
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS users (
      id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -396,12 +404,13 @@ async function handleApi(request, env, url) {
       try { imageId = await storeImage(env, body.imageDataUrl); }
       catch (e) { return err(e.message); }
     }
-    // Nếu mẫu+màu đã có, nhập thêm vào mã cũ (giữ nguyên mã QR đã in)
-    const existing = await db.prepare(
-      'SELECT * FROM products WHERE lower(name) = lower(?) AND lower(color_name) = lower(?) ORDER BY size')
-      .bind(name, colorName).all();
-    const bySize = new Map(existing.results.map((p) => [p.size, p]));
-    const modelNo = existing.results.length ? existing.results[0].model_no : await nextModelNo(db);
+    // Nếu mẫu+màu đã có (so khớp bỏ dấu/hoa-thường), nhập thêm vào mã cũ,
+    // giữ nguyên mã QR đã in. Trùng tên khác màu: giữ chung số mẫu, tạo mã màu mới.
+    const all = await db.prepare('SELECT * FROM products ORDER BY size').all();
+    const sameName = all.results.filter((p) => normalizeName(p.name) === normalizeName(name));
+    const existing = sameName.filter((p) => normalizeName(p.color_name) === normalizeName(colorName));
+    const bySize = new Map(existing.map((p) => [p.size, p]));
+    const modelNo = sameName.length ? sameName[0].model_no : await nextModelNo(db);
     const gid = groupId();
     const created = [];
     const stmts = [];
@@ -442,6 +451,8 @@ async function handleApi(request, env, url) {
       `SELECT * FROM products WHERE code IN (${codes.map(() => '?').join(',')})`).bind(...codes).all();
     return json({
       ok: true, modelNo, groupId: gid,
+      mergedIntoExisting: existing.length > 0,
+      sameNameOtherColors: [...new Set(sameName.filter((p) => !existing.includes(p)).map((p) => p.color_name))],
       products: rows.results.map((p) => serializeProduct(p, user.role)),
       totalQty: sizes.reduce((a, s) => a + s.qty, 0),
     }, 201);

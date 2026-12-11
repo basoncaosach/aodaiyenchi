@@ -83,7 +83,7 @@ chạy lần đầu.
 1. Vào Cloudflare Dashboard → **Workers & Pages** → **Create application**
    → **Get started** ở mục **Import a repository**.
 2. Chọn GitHub, cấp quyền cho Cloudflare nếu được hỏi, rồi chọn repo
-   `basoncaosach/khoaodai`, nhánh chính `main`.
+   `basoncaosach/aodaiyenchi`, nhánh chính `main`.
 3. Build command để trống, deploy command: `npx wrangler deploy`,
    thư mục gốc `/`. Bấm **Save and Deploy**.
 4. Từ đó mỗi lần đẩy code lên nhánh chính, Cloudflare tự deploy bản mới.
