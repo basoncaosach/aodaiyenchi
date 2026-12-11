@@ -5,10 +5,16 @@
   --radius:20px; --shadow:0 10px 34px rgba(20,16,40,.10);
   --tabbar-h:calc(64px + env(safe-area-inset-bottom));
 }
+:root[data-theme="dark"]{ --bg:#0b0b0f; --surface:#1a1a20; --surface-2:#26262e; --text:#f4f4f6;
+  --muted:#9a9aa6; --border:rgba(235,235,245,.13); --shadow:0 10px 34px rgba(0,0,0,.45); }
 @media (prefers-color-scheme:dark){
-  :root{ --bg:#0b0b0f; --surface:#1a1a20; --surface-2:#26262e; --text:#f4f4f6;
+  :root[data-theme="auto"]{ --bg:#0b0b0f; --surface:#1a1a20; --surface-2:#26262e; --text:#f4f4f6;
     --muted:#9a9aa6; --border:rgba(235,235,245,.13); --shadow:0 10px 34px rgba(0,0,0,.45); }
 }
+.theme-toggle{border:1px solid var(--border);background:var(--surface);color:var(--text);
+  border-radius:999px;padding:8px 13px;font-size:14px;font-weight:600;box-shadow:var(--shadow)}
+.auth-screen .theme-toggle{position:fixed;top:calc(14px + env(safe-area-inset-top));right:14px;z-index:5}
+.topbar-actions{display:flex;align-items:center;gap:8px}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;padding:0}
 body{

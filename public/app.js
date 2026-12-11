@@ -19,6 +19,24 @@ const state = {
   importPhoto: null, scannerStream: null, scannerTimer: null, lastScanAt: 0,
 };
 const isOwner = () => state.user && state.user.role === 'owner';
+
+/* Giao diện Sáng / Tối / Tự động (mặc định Sáng, nhớ trên máy) */
+const THEMES = [['light', '☀ Sáng'], ['dark', '☾ Tối'], ['auto', '◐ Tự động']];
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  try { localStorage.setItem('khoaodai-theme', theme); } catch (e) { /* bỏ qua */ }
+  const label = (THEMES.find(([t]) => t === theme) || THEMES[0])[1];
+  $$('[data-theme-toggle]').forEach((b) => { b.textContent = label; });
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = theme === 'dark' ? '#0b0b0f' : '#f2f2f7';
+}
+applyTheme(document.documentElement.dataset.theme || 'light');
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('[data-theme-toggle]')) return;
+  const cur = document.documentElement.dataset.theme || 'light';
+  const next = THEMES[(THEMES.findIndex(([t]) => t === cur) + 1) % THEMES.length][0];
+  applyTheme(next);
+});
 const productByCode = (code) => state.products.find((p) => p.code === String(code).toUpperCase());
 
 async function api(path, options = {}) {
@@ -128,7 +146,7 @@ async function refresh(render = true) {
 
 /* ---------- điều hướng ---------- */
 const TITLES = {
-  home: ['Tổng quan', 'Kho áo dài của shop'],
+  home: ['Tổng quan', 'Áo dài Yến Chi — quản lý kho'],
   stock: ['Kho hàng', 'Tìm mẫu, xem vị trí kệ, in tem QR'],
   sell: ['Quét & Bán', 'Quét QR hoặc bấm chọn, xác nhận mới trừ kho'],
   import: ['Nhập hàng', 'Nói một câu, app tự phân loại để duyệt'],
@@ -796,7 +814,7 @@ function openPrintSheet(products, title = 'In tem QR') {
     const isA4 = size === 'a4';
     const [w, h] = isA4 ? [52, 32] : size.split('x').map(Number);
     const html = `<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8">
-      <title>Tem QR Kho Áo Dài</title><style>
+      <title>Tem QR Áo dài Yến Chi</title><style>
       @page{size:${isA4 ? 'A4' : w + 'mm ' + h + 'mm'};margin:${isA4 ? '8mm' : '0'}}
       body{font-family:Arial,sans-serif;margin:0;color:#111}
       .hint{padding:14px;background:#fff7e6;border-bottom:1px solid #e5c07b;font-size:14px}

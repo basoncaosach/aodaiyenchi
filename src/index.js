@@ -661,6 +661,6 @@ export default {
       return new Response(bytes, { headers: { 'content-type': 'image/png', 'cache-control': 'public, max-age=86400' } });
     }
     if (env.ASSETS) return env.ASSETS.fetch(request);
-    return new Response('Kho Áo Dài', { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+    return new Response('Áo dài Yến Chi', { headers: { 'content-type': 'text/plain; charset=utf-8' } });
   },
 };

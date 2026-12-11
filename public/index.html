@@ -3,26 +3,32 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Kho Áo Dài</title>
+<title>Áo dài Yến Chi</title>
 <meta name="description" content="Quản lý kho áo dài: xuất nhập, giá mua/bán, vị trí kệ, quét QR trừ kho, nhập bằng giọng nói.">
-<meta name="theme-color" content="#0b0b0f">
+<meta name="theme-color" content="#f2f2f7">
+<script>
+  // Giao diện mặc định sáng; nhớ lựa chọn Sáng/Tối/Tự động trên máy này
+  try { document.documentElement.dataset.theme = localStorage.getItem('khoaodai-theme') || 'light'; }
+  catch (e) { document.documentElement.dataset.theme = 'light'; }
+</script>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/icon-192.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Kho Áo Dài">
+<meta name="apple-mobile-web-app-title" content="Áo dài Yến Chi">
 <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
 <div id="app">
   <!-- Màn đăng nhập / thiết lập -->
   <section id="auth-screen" class="auth-screen" hidden>
+    <button class="theme-toggle" type="button" data-theme-toggle title="Đổi giao diện sáng/tối">☀ Sáng</button>
     <div class="auth-card">
       <div class="auth-logo" aria-hidden="true">
         <svg viewBox="0 0 64 64"><path d="M32 6c3 0 5 2 5 5l6 8 7 34c.4 2-1 4-3 4H17c-2 0-3.4-2-3-4l7-34 6-8c0-3 2-5 5-5z" fill="currentColor" opacity=".92"/><path d="M21 30h22" stroke="#fff" stroke-width="3" stroke-linecap="round" opacity=".65"/></svg>
       </div>
-      <h1>Kho Áo Dài</h1>
+      <h1>Áo dài Yến Chi</h1>
       <p id="auth-subtitle">Đăng nhập để quản lý kho</p>
       <form id="auth-form">
         <label id="auth-name-wrap" hidden>Tên hiển thị
@@ -46,9 +52,12 @@
     <header class="topbar">
       <div>
         <h1 id="page-title">Tổng quan</h1>
-        <p id="page-subtitle">Kho áo dài của shop</p>
+        <p id="page-subtitle">Quản lý kho của shop</p>
       </div>
-      <button id="user-chip" class="user-chip" type="button" title="Tài khoản"></button>
+      <div class="topbar-actions">
+        <button class="theme-toggle" type="button" data-theme-toggle title="Đổi giao diện sáng/tối">☀ Sáng</button>
+        <button id="user-chip" class="user-chip" type="button" title="Tài khoản"></button>
+      </div>
     </header>
 
     <main id="pages">
