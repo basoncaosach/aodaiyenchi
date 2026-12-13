@@ -76,6 +76,32 @@ const SCHEMA = [
      created_at TEXT NOT NULL DEFAULT (datetime('now')), closed_at TEXT
    )`,
   `CREATE INDEX IF NOT EXISTS idx_reservations_status ON reservations(status, pickup_date)`,
+  `CREATE TABLE IF NOT EXISTS rental_items (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, color_name TEXT NOT NULL DEFAULT '',
+     color_hex TEXT NOT NULL DEFAULT '#c9a0b4', size TEXT NOT NULL DEFAULT 'M',
+     cost_price INTEGER NOT NULL DEFAULT 0, sale_price INTEGER NOT NULL DEFAULT 0,
+     rent_price INTEGER NOT NULL DEFAULT 0, deposit_default INTEGER NOT NULL DEFAULT 0,
+     status TEXT NOT NULL DEFAULT 'ready'
+       CHECK (status IN ('ready','rented','washing','repair','for_sale','sold')),
+     rent_count INTEGER NOT NULL DEFAULT 0, rent_revenue INTEGER NOT NULL DEFAULT 0,
+     sold_price INTEGER, image_id INTEGER REFERENCES images(id),
+     shelf INTEGER, tier INTEGER, slot INTEGER,
+     created_at TEXT NOT NULL DEFAULT (datetime('now')),
+     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+   )`,
+  `CREATE TABLE IF NOT EXISTS rentals (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     item_id INTEGER NOT NULL REFERENCES rental_items(id), code TEXT NOT NULL,
+     customer_name TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '',
+     start_date TEXT, due_date TEXT, return_date TEXT,
+     rent_fee INTEGER NOT NULL DEFAULT 0, deposit INTEGER NOT NULL DEFAULT 0,
+     late_fee INTEGER NOT NULL DEFAULT 0, damage_fee INTEGER NOT NULL DEFAULT 0,
+     status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','returned','cancelled')),
+     note TEXT NOT NULL DEFAULT '', user_id INTEGER, username TEXT NOT NULL DEFAULT '',
+     created_at TEXT NOT NULL DEFAULT (datetime('now'))
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_rentals_status ON rentals(status, due_date)`,
   `CREATE TABLE IF NOT EXISTS counters (key TEXT PRIMARY KEY, value INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS idx_products_name ON products(name, color_name, size)`,
   `CREATE INDEX IF NOT EXISTS idx_movements_created ON movements(created_at)`,
@@ -667,6 +693,184 @@ async function handleApi(request, env, url) {
           user.id, user.username, gid),
     ]);
     return json({ ok: true, diff: qty * (newP.sale_price - oldP.sale_price) });
+  }
+
+
+  /* --- cho thuê + vòng đời thuê rồi bán --- */
+  const serializeRentalItem = (r) => ({
+    id: r.id, code: r.code, name: r.name, colorName: r.color_name, colorHex: r.color_hex,
+    size: r.size, salePrice: r.sale_price, rentPrice: r.rent_price,
+    depositDefault: r.deposit_default, status: r.status, rentCount: r.rent_count,
+    rentRevenue: r.rent_revenue, soldPrice: r.sold_price, imageId: r.image_id,
+    shelf: r.shelf, tier: r.tier, slot: r.slot,
+    suggestSell: r.status === 'ready' && r.rent_count >= 3,
+    suggestedSalePrice: Math.round(r.sale_price * (r.rent_count >= 3 ? 0.65 : r.rent_count >= 1 ? 0.8 : 1) / 1000) * 1000,
+    ...(isOwner ? { costPrice: r.cost_price,
+      lifetimeProfit: r.rent_revenue + (r.sold_price || 0) - r.cost_price } : {}),
+  });
+  if (path === '/api/rental/items' && method === 'GET') {
+    const { results } = await db.prepare(
+      'SELECT * FROM rental_items ORDER BY status, id DESC').all();
+    const { results: active } = await db.prepare(
+      `SELECT r.*, i.name, i.color_name, i.size FROM rentals r
+       JOIN rental_items i ON i.id = r.item_id
+       WHERE r.status = 'active' ORDER BY r.due_date, r.id`).all();
+    return json({
+      items: results.map(serializeRentalItem),
+      activeRentals: active.map((r) => ({
+        id: r.id, code: r.code, name: r.name, colorName: r.color_name, size: r.size,
+        customerName: r.customer_name, phone: r.phone, startDate: r.start_date,
+        dueDate: r.due_date, rentFee: r.rent_fee, deposit: r.deposit, note: r.note,
+      })),
+    });
+  }
+  if (path === '/api/rental/items' && method === 'POST') {
+    const name = String(body.name || '').trim();
+    const qty = Math.min(50, Math.max(1, Math.round(+body.qty || 1)));
+    if (!name) return err('Thiếu tên mẫu cho thuê');
+    const counter = await db.prepare(
+      "INSERT INTO counters (key, value) VALUES ('rental_no', 100) ON CONFLICT(key) DO NOTHING").run();
+    const items = [];
+    for (let i = 0; i < qty; i++) {
+      const row = await db.prepare(
+        "UPDATE counters SET value = value + 1 WHERE key = 'rental_no' RETURNING value").first();
+      const no = row ? row.value : 101 + i;
+      const code = `TH${no}-${String(body.size || 'M').toUpperCase()}`;
+      await db.prepare(
+        `INSERT INTO rental_items (code, name, color_name, color_hex, size, cost_price,
+           sale_price, rent_price, deposit_default, shelf, tier, slot)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .bind(code, name, String(body.colorName || '').trim(),
+          /^#[0-9a-f]{6}$/i.test(body.colorHex || '') ? body.colorHex : '#c9a0b4',
+          String(body.size || 'M').toUpperCase(),
+          isOwner ? Math.max(0, Math.round(+body.costPrice || 0)) : 0,
+          Math.max(0, Math.round(+body.salePrice || 0)),
+          Math.max(0, Math.round(+body.rentPrice || 0)),
+          Math.max(0, Math.round(+body.depositDefault || 0)),
+          body.shelf == null || body.shelf === '' ? null : Math.round(+body.shelf),
+          body.tier == null || body.tier === '' ? null : Math.round(+body.tier),
+          body.slot == null || body.slot === '' ? null : Math.round(+body.slot)).run();
+      items.push(code);
+    }
+    return json({ ok: true, codes: items }, 201);
+  }
+  if (path === '/api/rental/from-stock' && method === 'POST') {
+    const code = String(body.code || '').trim().toUpperCase();
+    const qty = Math.max(1, Math.round(+body.qty || 1));
+    const p = await db.prepare('SELECT * FROM products WHERE code = ?').bind(code).first();
+    if (!p) return err(`Không tìm thấy mã ${code}`, 404);
+    const held = await db.prepare(
+      "SELECT COALESCE(SUM(qty),0) AS q FROM reservations WHERE product_id = ? AND status = 'active'")
+      .bind(p.id).first();
+    if (p.quantity - (held ? held.q : 0) < qty) return err('Kho bán không đủ hàng chưa giữ để chuyển sang thuê');
+    await db.prepare(
+      "INSERT INTO counters (key, value) VALUES ('rental_no', 100) ON CONFLICT(key) DO NOTHING").run();
+    const codes = [];
+    const stmts = [
+      db.prepare("UPDATE products SET quantity = quantity - ?, updated_at = datetime('now') WHERE id = ?")
+        .bind(qty, p.id),
+      db.prepare(
+        `INSERT INTO movements (product_id, code, type, qty_delta, qty_after, unit_cost, unit_price, user_id, username, note, group_id)
+         VALUES (?, ?, 'adjust', ?, ?, ?, ?, ?, ?, 'Chuyển sang kho cho thuê', ?)`)
+        .bind(p.id, code, -qty, p.quantity - qty, p.cost_price, p.sale_price,
+          user.id, user.username, groupId()),
+    ];
+    await db.batch(stmts);
+    for (let i = 0; i < qty; i++) {
+      const row = await db.prepare(
+        "UPDATE counters SET value = value + 1 WHERE key = 'rental_no' RETURNING value").first();
+      const rc = `TH${row.value}-${p.size}`;
+      await db.prepare(
+        `INSERT INTO rental_items (code, name, color_name, color_hex, size, cost_price,
+           sale_price, rent_price, deposit_default, image_id, shelf, tier, slot)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .bind(rc, p.name, p.color_name, p.color_hex, p.size, p.cost_price, p.sale_price,
+          Math.max(0, Math.round(+body.rentPrice || 0)),
+          Math.max(0, Math.round(+body.depositDefault || 0)),
+          p.image_id, p.shelf, p.tier, p.slot).run();
+      codes.push(rc);
+    }
+    return json({ ok: true, codes }, 201);
+  }
+  if (path === '/api/rental/rent' && method === 'POST') {
+    const code = String(body.code || '').trim().toUpperCase();
+    const customerName = String(body.customerName || '').trim();
+    if (!code || !customerName) return err('Thiếu mã áo thuê hoặc tên khách');
+    const item = await db.prepare('SELECT * FROM rental_items WHERE code = ?').bind(code).first();
+    if (!item) return err(`Không tìm thấy mã thuê ${code}`, 404);
+    if (item.status !== 'ready') return err(`${code} đang ở trạng thái ${item.status}, chưa cho thuê được`);
+    const rentFee = body.rentFee != null && body.rentFee !== ''
+      ? Math.max(0, Math.round(+body.rentFee)) : item.rent_price;
+    const deposit = body.deposit != null && body.deposit !== ''
+      ? Math.max(0, Math.round(+body.deposit)) : item.deposit_default;
+    await db.batch([
+      db.prepare(
+        `INSERT INTO rentals (item_id, code, customer_name, phone, start_date, due_date,
+           rent_fee, deposit, note, user_id, username)
+         VALUES (?, ?, ?, ?, date('now', '+7 hours'), ?, ?, ?, ?, ?, ?)`)
+        .bind(item.id, code, customerName, String(body.phone || '').trim(),
+          body.dueDate ? String(body.dueDate) : null, rentFee, deposit,
+          String(body.note || ''), user.id, user.username),
+      db.prepare("UPDATE rental_items SET status = 'rented', updated_at = datetime('now') WHERE id = ?")
+        .bind(item.id),
+    ]);
+    return json({ ok: true, rentFee, deposit, totalCollect: rentFee + deposit }, 201);
+  }
+  if (path === '/api/rental/return' && method === 'POST') {
+    const code = String(body.code || '').trim().toUpperCase();
+    const item = await db.prepare('SELECT * FROM rental_items WHERE code = ?').bind(code).first();
+    if (!item) return err(`Không tìm thấy mã thuê ${code}`, 404);
+    const rental = await db.prepare(
+      "SELECT * FROM rentals WHERE item_id = ? AND status = 'active' ORDER BY id DESC LIMIT 1")
+      .bind(item.id).first();
+    if (!rental) return err(`${code} không có phiếu thuê đang mở`);
+    const lateFee = Math.max(0, Math.round(+body.lateFee || 0));
+    const damageFee = Math.max(0, Math.round(+body.damageFee || 0));
+    const earned = rental.rent_fee + lateFee + damageFee;
+    await db.batch([
+      db.prepare(
+        `UPDATE rentals SET status = 'returned', return_date = date('now', '+7 hours'),
+           late_fee = ?, damage_fee = ? WHERE id = ?`).bind(lateFee, damageFee, rental.id),
+      db.prepare(
+        `UPDATE rental_items SET status = 'washing', rent_count = rent_count + 1,
+           rent_revenue = rent_revenue + ?, updated_at = datetime('now') WHERE id = ?`)
+        .bind(earned, item.id),
+    ]);
+    return json({ ok: true, depositBack: Math.max(0, rental.deposit - lateFee - damageFee),
+      extraCollect: Math.max(0, lateFee + damageFee - rental.deposit),
+      rentCount: item.rent_count + 1, suggestSell: item.rent_count + 1 >= 3 });
+  }
+  const itemMatch = path.match(/^\/api\/rental\/items\/(\d+)\/(status|convert-sale|sell)$/);
+  if (itemMatch && method === 'POST') {
+    const id = +itemMatch[1];
+    const item = await db.prepare('SELECT * FROM rental_items WHERE id = ?').bind(id).first();
+    if (!item) return err('Không tìm thấy áo thuê', 404);
+    if (itemMatch[2] === 'status') {
+      const status = String(body.status || '');
+      if (!['ready', 'washing', 'repair'].includes(status)) return err('Trạng thái không hợp lệ');
+      if (item.status === 'rented' || item.status === 'sold') return err('Áo đang cho thuê hoặc đã bán, không đổi trạng thái này được');
+      await db.prepare("UPDATE rental_items SET status = ?, updated_at = datetime('now') WHERE id = ?")
+        .bind(status, id).run();
+      return json({ ok: true, status });
+    }
+    if (itemMatch[2] === 'convert-sale') {
+      if (item.status === 'rented') return err('Áo đang cho thuê, chờ khách trả rồi mới chuyển bán');
+      if (item.status === 'sold') return err('Áo này đã bán rồi');
+      const price = Math.max(0, Math.round(+body.salePrice || 0)) || item.sale_price;
+      await db.prepare(
+        "UPDATE rental_items SET status = 'for_sale', sale_price = ?, updated_at = datetime('now') WHERE id = ?")
+        .bind(price, id).run();
+      return json({ ok: true, status: 'for_sale', salePrice: price });
+    }
+    if (item.status !== 'for_sale' && item.status !== 'ready') {
+      return err('Áo chưa sẵn sàng để bán (đang thuê/giặt/sửa)');
+    }
+    const price = Math.max(0, Math.round(+body.price || 0)) || item.sale_price;
+    await db.prepare(
+      "UPDATE rental_items SET status = 'sold', sold_price = ?, updated_at = datetime('now') WHERE id = ?")
+      .bind(price, id).run();
+    return json({ ok: true, status: 'sold', soldPrice: price,
+      ...(isOwner ? { lifetimeProfit: item.rent_revenue + price - item.cost_price } : {}) });
   }
 
   /* --- lịch sử --- */

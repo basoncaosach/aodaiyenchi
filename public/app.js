@@ -14,7 +14,7 @@ const fmtShort = (n) => {
 };
 
 const state = {
-  user: null, setupRequired: false, products: [], reports: null, movements: [], reservations: [],
+  user: null, setupRequired: false, products: [], reports: null, movements: [], reservations: [], rentalItems: [], activeRentals: [],
   tab: 'home', cart: new Map(), stockQuery: '', stockFilter: 'all', sellQuery: '',
   importPhoto: null, scannerStream: null, scannerTimer: null, lastScanAt: 0,
   stockSize: '', stockColor: '', stockShelf: '', stockLow: false,
@@ -133,14 +133,17 @@ function qrCanvas(text, size = 220) {
 
 /* ---------- nạp dữ liệu ---------- */
 async function loadAll() {
-  const [products, reports, movements, reservations] = await Promise.all([
+  const [products, reports, movements, reservations, rental] = await Promise.all([
     api('/api/products'), api('/api/reports'), api('/api/movements?limit=60'),
     api('/api/reservations').catch(() => ({ reservations: [] })),
+    api('/api/rental/items').catch(() => ({ items: [], activeRentals: [] })),
   ]);
   state.products = products.products;
   state.reports = reports;
   state.movements = movements.movements;
   state.reservations = reservations.reservations;
+  state.rentalItems = rental.items;
+  state.activeRentals = rental.activeRentals;
 }
 async function refresh(render = true) {
   await loadAll();
@@ -153,6 +156,7 @@ const TITLES = {
   stock: ['Kho hàng', 'Tìm mẫu, xem vị trí kệ, in tem QR'],
   sell: ['Quét & Bán', 'Quét QR hoặc bấm chọn, xác nhận mới trừ kho'],
   import: ['Nhập hàng', 'Nói một câu, app tự phân loại để duyệt'],
+  rental: ['Cho thuê', 'Thuê 2–3 lượt rồi chuyển bán thanh lý'],
   reports: ['Báo cáo', 'Doanh thu, lãi, tồn kho và sao lưu'],
 };
 function switchTab(tab) {
@@ -168,7 +172,7 @@ function switchTab(tab) {
 $$('.tab').forEach((b) => b.addEventListener('click', () => switchTab(b.dataset.tab)));
 function renderPage() {
   ({ home: renderHome, stock: renderStock, sell: renderSell,
-     import: renderImport, reports: renderReports })[state.tab]();
+     import: renderImport, rental: renderRental, reports: renderReports })[state.tab]();
 }
 
 /* ---------- Tổng quan ---------- */
@@ -1063,6 +1067,150 @@ function downloadBlob(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
 
+
+/* ---------- Cho thuê + vòng đời thuê rồi bán ---------- */
+const RENTAL_STATUS = { ready: 'Sẵn sàng', rented: 'Đang cho thuê', washing: 'Đang giặt',
+  repair: 'Đang sửa', for_sale: 'Đang bán thanh lý', sold: 'Đã bán' };
+function renderRental() {
+  const items = state.rentalItems;
+  const today = new Date().toISOString().slice(0, 10);
+  const overdue = state.activeRentals.filter((r) => r.dueDate && r.dueDate < today);
+  const suggest = items.filter((i) => i.suggestSell);
+  $('.page[data-page="rental"]').innerHTML = `
+    ${overdue.length ? `<div class="card"><h2>⚠️ Quá hẹn trả (${overdue.length})</h2>
+      <div class="list-rows">${overdue.map((r) => `<div class="list-row">
+        <div style="flex:1"><strong>${esc(r.customerName)}${r.phone ? ' · ' + esc(r.phone) : ''}</strong>
+        <div class="muted small">${esc(r.name)} · ${esc(r.code)} · hẹn trả ${esc(r.dueDate)}</div></div></div>`).join('')}
+      </div></div>` : ''}
+    ${suggest.length ? `<div class="card"><h2>💡 Nên chuyển sang bán thanh lý</h2>
+      <p class="sub">Đã thuê từ 3 lượt trở lên. Bấm “Chuyển bán” ở thẻ áo bên dưới, giá gợi ý khoảng 65% giá gốc.</p></div>` : ''}
+    <div class="card">
+      <h2>Cho thuê áo</h2>
+      <form id="rent-form" class="form-grid">
+        <div class="form-2">
+          <label>Mã áo thuê<input name="code" list="rental-code-list" placeholder="TH101-M" autocapitalize="characters" required></label>
+          <label>Ngày hẹn trả<input name="dueDate" type="date"></label>
+        </div>
+        <div class="form-2">
+          <label>Tên khách<input name="customerName" required></label>
+          <label>Số điện thoại<input name="phone" type="tel"></label>
+        </div>
+        <div class="form-2">
+          <label>Tiền thuê (₫)<input name="rentFee" type="number" inputmode="numeric" min="0" placeholder="Để trống = giá mặc định"></label>
+          <label>Tiền cọc (₫)<input name="deposit" type="number" inputmode="numeric" min="0" placeholder="Để trống = cọc mặc định"></label>
+        </div>
+        <datalist id="rental-code-list">${items.filter((i) => i.status === 'ready').map((i) =>
+          `<option value="${esc(i.code)}">${esc(i.name)} ${esc(i.colorName)} ${esc(i.size)}</option>`).join('')}</datalist>
+        <button class="btn-primary" type="submit">Xác nhận cho thuê</button>
+      </form>
+      ${state.activeRentals.length ? `<h3 style="margin:18px 0 8px">Đang cho thuê (${state.activeRentals.length})</h3>
+        <div class="list-rows">${state.activeRentals.map((r) => `
+          <div class="list-row"><div style="flex:1;min-width:0">
+            <strong>${esc(r.customerName)}${r.phone ? ' · ' + esc(r.phone) : ''}</strong>
+            <div class="muted small">${esc(r.name)} · ${esc(r.colorName)} · Size ${esc(r.size)} · ${esc(r.code)}
+              · thuê ${fmt(r.rentFee)} · cọc ${fmt(r.deposit)}${r.dueDate ? ' · hẹn trả ' + esc(r.dueDate) : ''}</div></div>
+            <button class="btn-ghost" data-action="rental-return" data-code="${esc(r.code)}">Khách trả</button>
+          </div>`).join('')}</div>` : ''}
+    </div>
+    <div class="card">
+      <h2>Thêm áo cho thuê</h2>
+      <form id="rental-add-form" class="form-grid">
+        <label>Tên mẫu<input name="name" placeholder="Áo Dài Gấm Đỏ" required></label>
+        <div class="form-3">
+          <label>Màu<input name="colorName" placeholder="Đỏ đô"></label>
+          <label>Size<select name="size">${['XS','S','M','L','XL','XXL'].map((x) =>
+            `<option ${x === 'M' ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
+          <label>Số chiếc<input name="qty" type="number" inputmode="numeric" min="1" value="1"></label>
+        </div>
+        <div class="form-2">
+          <label>Giá thuê/lượt (₫)<input name="rentPrice" type="number" inputmode="numeric" min="0" placeholder="300000"></label>
+          <label>Cọc mặc định (₫)<input name="depositDefault" type="number" inputmode="numeric" min="0" placeholder="500000"></label>
+        </div>
+        <div class="form-2">
+          ${isOwner() ? '<label>Giá mua (₫)<input name="costPrice" type="number" inputmode="numeric" min="0"></label>' : ''}
+          <label>Giá bán gốc (₫)<input name="salePrice" type="number" inputmode="numeric" min="0" placeholder="1000000"></label>
+        </div>
+        <button class="btn-secondary" type="submit">Thêm vào kho thuê</button>
+      </form>
+      <form id="rental-from-stock-form" class="form-grid" style="margin-top:16px">
+        <strong>Hoặc chuyển từ kho bán sang thuê</strong>
+        <div class="form-2">
+          <label>Mã kho bán<input name="code" placeholder="AD101-DE-M" autocapitalize="characters" required></label>
+          <label>Số chiếc<input name="qty" type="number" inputmode="numeric" min="1" value="1"></label>
+        </div>
+        <div class="form-2">
+          <label>Giá thuê/lượt (₫)<input name="rentPrice" type="number" inputmode="numeric" min="0"></label>
+          <label>Cọc mặc định (₫)<input name="depositDefault" type="number" inputmode="numeric" min="0"></label>
+        </div>
+        <button class="btn-secondary" type="submit">Chuyển sang kho thuê</button>
+      </form>
+    </div>
+    <h2 class="section-title">Kho cho thuê (${items.length} chiếc)</h2>
+    ${items.length ? `<div class="product-list">${items.map((i) => `
+      <div class="card" style="margin:0">
+        <div style="display:flex;gap:12px;align-items:flex-start">${thumbHtml(i)}
+          <div style="flex:1;min-width:0"><strong>${esc(i.name)}</strong>
+            <div class="muted small"><span class="dot" style="background:${esc(i.colorHex)}"></span>
+              ${esc(i.colorName)} · Size ${esc(i.size)} · ${esc(i.code)}</div>
+            <div class="muted small">${RENTAL_STATUS[i.status] || i.status}
+              · đã thuê ${i.rentCount} lượt · thu ${fmt(i.rentRevenue)}
+              ${i.soldPrice ? ' · bán ' + fmt(i.soldPrice) : ''}
+              ${i.lifetimeProfit != null && i.status === 'sold' ? ' · lãi tổng ' + fmt(i.lifetimeProfit) : ''}</div>
+            ${i.suggestSell ? `<div class="muted small" style="color:var(--amber);font-weight:700">
+              💡 Nên chuyển bán, giá gợi ý ${fmt(i.suggestedSalePrice)}</div>` : ''}
+          </div>
+          <div style="text-align:right"><strong>${fmtShort(i.rentPrice)}</strong>
+            <div class="muted small">/lượt thuê</div></div>
+        </div>
+        <div class="btn-row" style="margin-top:12px;flex-wrap:wrap">
+          ${i.status === 'washing' ? `<button class="btn-secondary" data-action="rental-status" data-id="${i.id}" data-status="ready">Giặt xong</button>` : ''}
+          ${i.status === 'ready' ? `<button class="btn-secondary" data-action="rental-status" data-id="${i.id}" data-status="repair">Đưa đi sửa</button>` : ''}
+          ${i.status === 'repair' ? `<button class="btn-secondary" data-action="rental-status" data-id="${i.id}" data-status="ready">Sửa xong</button>` : ''}
+          ${['ready','washing'].includes(i.status) ? `<button class="btn-secondary" data-action="rental-convert" data-id="${i.id}" data-price="${i.suggestedSalePrice}">Chuyển bán thanh lý</button>` : ''}
+          ${i.status === 'for_sale' ? `<button class="btn-primary" data-action="rental-sell" data-id="${i.id}" data-price="${i.salePrice}">Bán ${fmt(i.salePrice)}</button>` : ''}
+          <button class="btn-ghost" data-action="rental-print" data-code="${esc(i.code)}">In tem QR</button>
+        </div>
+      </div>`).join('')}</div>`
+      : '<div class="card empty"><span class="big">👗</span>Kho thuê đang trống. Thêm áo cho thuê ở form trên nhé.</div>'}
+  `;
+  const submit = (id, fn) => { const f = $(id); if (f) f.addEventListener('submit', fn); };
+  submit('#rent-form', async (e) => {
+    e.preventDefault(); const f = new FormData(e.target);
+    try {
+      const r = await api('/api/rental/rent', { method: 'POST', body: {
+        code: f.get('code'), customerName: f.get('customerName'), phone: f.get('phone'),
+        dueDate: f.get('dueDate') || null,
+        rentFee: f.get('rentFee') === '' ? null : +f.get('rentFee'),
+        deposit: f.get('deposit') === '' ? null : +f.get('deposit'),
+      } });
+      await refresh(false); renderRental();
+      toast(`Đã cho thuê, thu ${fmt(r.totalCollect)} (thuê ${fmt(r.rentFee)} + cọc ${fmt(r.deposit)})`);
+    } catch (err) { toast(err.message); }
+  });
+  submit('#rental-add-form', async (e) => {
+    e.preventDefault(); const f = new FormData(e.target);
+    try {
+      const r = await api('/api/rental/items', { method: 'POST', body: {
+        name: f.get('name'), colorName: f.get('colorName'), size: f.get('size'), qty: +f.get('qty'),
+        rentPrice: +f.get('rentPrice') || 0, depositDefault: +f.get('depositDefault') || 0,
+        costPrice: +f.get('costPrice') || 0, salePrice: +f.get('salePrice') || 0,
+        colorHex: guessColorHex(f.get('colorName')),
+      } });
+      await refresh(false); renderRental(); toast('Đã thêm áo thuê: ' + r.codes.join(', '));
+    } catch (err) { toast(err.message); }
+  });
+  submit('#rental-from-stock-form', async (e) => {
+    e.preventDefault(); const f = new FormData(e.target);
+    try {
+      const r = await api('/api/rental/from-stock', { method: 'POST', body: {
+        code: f.get('code'), qty: +f.get('qty'),
+        rentPrice: +f.get('rentPrice') || 0, depositDefault: +f.get('depositDefault') || 0,
+      } });
+      await refresh(false); renderRental(); toast('Đã chuyển sang kho thuê: ' + r.codes.join(', '));
+    } catch (err) { toast(err.message); }
+  });
+}
+
 /* ---------- Báo cáo ---------- */
 const TYPE_VI = { import: 'Nhập', sale: 'Bán', return: 'Trả hàng', adjust: 'Điều chỉnh', undo_sale: 'Hoàn tác bán' };
 function renderReports() {
@@ -1230,6 +1378,40 @@ document.addEventListener('click', async (e) => {
         await refresh(false);
         renderSell();
         toast(`Đã bán xong, thu ${fmt(result.revenue)}${result.profit != null ? ' · lãi ' + fmt(result.profit) : ''}`);
+        break;
+      }
+      case 'rental-return': {
+        const late = prompt('Phí trễ/hư hỏng trừ vào cọc (để trống nếu không có):', '');
+        const r = await api('/api/rental/return', { method: 'POST',
+          body: { code, damageFee: +late || 0 } });
+        await refresh(false); renderRental();
+        toast(`Khách đã trả, hoàn cọc ${fmt(r.depositBack)}${r.extraCollect ? ', thu thêm ' + fmt(r.extraCollect) : ''}. Áo chuyển sang giặt.${r.suggestSell ? ' Đã thuê 3 lượt, nên chuyển bán thanh lý.' : ''}`);
+        break;
+      }
+      case 'rental-status':
+        await api(`/api/rental/items/${btn.dataset.id}/status`,
+          { method: 'POST', body: { status: btn.dataset.status } });
+        await refresh(false); renderRental(); break;
+      case 'rental-convert': {
+        const price = prompt('Giá bán thanh lý (₫):', btn.dataset.price);
+        if (!price) break;
+        await api(`/api/rental/items/${btn.dataset.id}/convert-sale`,
+          { method: 'POST', body: { salePrice: +price } });
+        await refresh(false); renderRental(); toast('Đã chuyển sang bán thanh lý');
+        break;
+      }
+      case 'rental-sell': {
+        const price = prompt('Giá bán thực tế (₫):', btn.dataset.price);
+        if (!price) break;
+        const r = await api(`/api/rental/items/${btn.dataset.id}/sell`,
+          { method: 'POST', body: { price: +price } });
+        await refresh(false); renderRental();
+        toast(`Đã bán thanh lý ${fmt(r.soldPrice)}${r.lifetimeProfit != null ? ' · lãi tổng chiếc này ' + fmt(r.lifetimeProfit) : ''}`);
+        break;
+      }
+      case 'rental-print': {
+        const i = state.rentalItems.find((x) => x.code === code);
+        if (i) openPrintSheet([{ ...i, quantity: 1, location: '' }], 'In tem QR áo cho thuê');
         break;
       }
       case 'reservation-complete': {

@@ -228,3 +228,53 @@ test('báo cáo có gợi ý nhập thêm theo tốc độ bán', async () => {
   assert.equal(r.status, 200);
   assert.ok(Array.isArray(r.data.reorder));
 });
+
+test('vòng đời thuê 3 lượt rồi chuyển bán thanh lý', async () => {
+  const created = await call('POST', '/api/rental/items', {
+    name: 'Áo Dài Gấm Đỏ', colorName: 'Đỏ đô', size: 'M', qty: 1,
+    costPrice: 600000, salePrice: 1000000, rentPrice: 300000, depositDefault: 500000,
+  }, ownerCookie);
+  assert.equal(created.status, 201);
+  const code = created.data.codes[0];
+  for (let i = 0; i < 3; i++) {
+    const rent = await call('POST', '/api/rental/rent',
+      { code, customerName: 'Khách ' + i, dueDate: '2026-12-20' }, ownerCookie);
+    assert.equal(rent.status, 201);
+    assert.equal(rent.data.totalCollect, 800000);
+    const blocked = await call('POST', '/api/rental/rent',
+      { code, customerName: 'Khách khác' }, ownerCookie);
+    assert.equal(blocked.status, 400);
+    const back = await call('POST', '/api/rental/return', { code }, ownerCookie);
+    assert.equal(back.status, 200);
+    assert.equal(back.data.depositBack, 500000);
+    const list = await call('GET', '/api/rental/items', null, ownerCookie);
+    const item = list.data.items.find((x) => x.code === code);
+    assert.equal(item.status, 'washing');
+    const ready = await call('POST', `/api/rental/items/${item.id}/status`,
+      { status: 'ready' }, ownerCookie);
+    assert.equal(ready.status, 200);
+  }
+  const list = await call('GET', '/api/rental/items', null, ownerCookie);
+  const item = list.data.items.find((x) => x.code === code);
+  assert.equal(item.rentCount, 3);
+  assert.equal(item.rentRevenue, 900000);
+  assert.equal(item.suggestSell, true);
+  assert.equal(item.suggestedSalePrice, 650000);
+  const conv = await call('POST', `/api/rental/items/${item.id}/convert-sale`,
+    { salePrice: 650000 }, ownerCookie);
+  assert.equal(conv.status, 200);
+  const sold = await call('POST', `/api/rental/items/${item.id}/sell`,
+    { price: 650000 }, ownerCookie);
+  assert.equal(sold.status, 200);
+  assert.equal(sold.data.lifetimeProfit, 900000 + 650000 - 600000);
+});
+
+test('chuyển hàng bán chậm sang kho thuê', async () => {
+  const before = await call('GET', '/api/products', null, ownerCookie);
+  const s0 = before.data.products.find((p) => p.code === 'AD101-DE-S').quantity;
+  const r = await call('POST', '/api/rental/from-stock',
+    { code: 'AD101-DE-S', qty: 1, rentPrice: 200000, depositDefault: 400000 }, ownerCookie);
+  assert.equal(r.status, 201);
+  const after = await call('GET', '/api/products', null, ownerCookie);
+  assert.equal(after.data.products.find((p) => p.code === 'AD101-DE-S').quantity, s0 - 1);
+});
