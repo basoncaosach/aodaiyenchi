@@ -14,9 +14,10 @@ const fmtShort = (n) => {
 };
 
 const state = {
-  user: null, setupRequired: false, products: [], reports: null, movements: [],
+  user: null, setupRequired: false, products: [], reports: null, movements: [], reservations: [],
   tab: 'home', cart: new Map(), stockQuery: '', stockFilter: 'all', sellQuery: '',
   importPhoto: null, scannerStream: null, scannerTimer: null, lastScanAt: 0,
+  stockSize: '', stockColor: '', stockShelf: '', stockLow: false,
 };
 const isOwner = () => state.user && state.user.role === 'owner';
 
@@ -99,7 +100,7 @@ function productCard(p) {
       <span class="product-name">${esc(p.name)}</span>
       <span class="product-meta" style="display:block">
         <span class="dot" style="background:${esc(p.colorHex)}"></span>${esc(p.colorName)} · Size ${esc(p.size)}
-        ${p.location ? ' · ' + esc(p.location) : ''}<br>${esc(p.code)}
+        ${p.location ? ' · ' + esc(p.location) : ''}${p.reservedQty ? ' · đang giữ ' + p.reservedQty : ''}<br>${esc(p.code)}
       </span>
     </span>
     <span class="product-side">${qtyBadge(p.quantity)}
@@ -132,12 +133,14 @@ function qrCanvas(text, size = 220) {
 
 /* ---------- nạp dữ liệu ---------- */
 async function loadAll() {
-  const [products, reports, movements] = await Promise.all([
+  const [products, reports, movements, reservations] = await Promise.all([
     api('/api/products'), api('/api/reports'), api('/api/movements?limit=60'),
+    api('/api/reservations').catch(() => ({ reservations: [] })),
   ]);
   state.products = products.products;
   state.reports = reports;
   state.movements = movements.movements;
+  state.reservations = reservations.reservations;
 }
 async function refresh(render = true) {
   await loadAll();
@@ -195,6 +198,10 @@ function renderHome() {
       <button class="btn-primary" data-action="goto" data-tab="sell">⌗ Quét bán hàng</button>
       <button class="btn-secondary" data-action="goto" data-tab="import">🎤 Nhập bằng giọng nói</button>
     </div>
+    ${r.reorder && r.reorder.length ? `<div class="card"><h2>⚠️ ${r.reorder.length} mã sắp hết theo tốc độ bán</h2>
+      <p class="sub" style="margin:0">${r.reorder.slice(0, 3).map((x) =>
+        `${esc(x.name)} ${esc(x.colorName)} size ${esc(x.size)}: còn ${x.quantity}, nên nhập thêm ~${x.suggestQty}`).join('<br>')}
+      <br>Xem chi tiết ở mục Báo cáo.</p></div>` : ''}
     ${low.length ? `<h2 class="section-title">Sắp hết — cần nhập thêm</h2>
       <div class="product-list">${low.map(productCard).join('')}</div>` : ''}
     ${r.topSellers.length ? `<h2 class="section-title">Bán chạy 30 ngày</h2>
@@ -211,29 +218,62 @@ function renderHome() {
   `;
 }
 
+
+// Tìm kiếm không dấu: gõ "lua sen den" hay "AD101 DE M" đều ra mẫu.
+// Mọi từ gõ vào đều phải khớp (theo thứ tự nào cũng được).
+function matchesQuery(product, query) {
+  const tokens = normalizeName(query).split(' ').filter(Boolean);
+  if (!tokens.length) return true;
+  const place = product.shelf != null
+    ? `kệ ${product.shelf} tầng ${product.tier} ô ${product.slot}` : '';
+  const haystack = normalizeName([product.code, product.name, product.colorName,
+    product.size, product.location, place].join(' '));
+  const compact = haystack.replace(/ /g, '');
+  return tokens.every((t) => haystack.includes(t) || compact.includes(t));
+}
+
 /* ---------- Kho ---------- */
 function filteredProducts() {
-  const q = state.stockQuery.trim().toLowerCase();
   return state.products.filter((p) => {
-    if (state.stockFilter === 'low' && p.quantity > 3) return false;
-    if (state.stockFilter.startsWith('size:') && p.size !== state.stockFilter.slice(5)) return false;
-    if (!q) return true;
-    return [p.code, p.name, p.colorName, p.size, p.location]
-      .join(' ').toLowerCase().includes(q);
+    if (state.stockLow && p.quantity > 3) return false;
+    if (state.stockSize && p.size !== state.stockSize) return false;
+    if (state.stockColor && normalizeName(p.colorName) !== state.stockColor) return false;
+    if (state.stockShelf !== '' && String(p.shelf ?? '') !== state.stockShelf) return false;
+    return matchesQuery(p, state.stockQuery);
   });
 }
 function renderStock() {
   const sizes = [...new Set(state.products.map((p) => p.size))].sort();
+  const colors = [...new Map(state.products.map((p) =>
+    [normalizeName(p.colorName), p])).values()]
+    .sort((a, b) => a.colorName.localeCompare(b.colorName, 'vi'));
+  const shelves = [...new Set(state.products.map((p) => p.shelf).filter((v) => v != null))]
+    .sort((a, b) => a - b);
   const list = filteredProducts();
+  const totalQty = list.reduce((a, p) => a + p.quantity, 0);
+  const hasFilter = state.stockQuery || state.stockSize || state.stockColor
+    || state.stockShelf !== '' || state.stockLow;
+  const chip = (action, value, label, active) =>
+    `<button class="filter-chip ${active ? 'active' : ''}" data-action="${action}" data-value="${esc(value)}">${label}</button>`;
   $('.page[data-page="stock"]').innerHTML = `
     <div class="toolbar">
-      <input id="stock-search" type="search" placeholder="Tìm tên mẫu, màu, mã, vị trí kệ…"
+      <input id="stock-search" type="search" placeholder="Tìm tên mẫu, màu, mã, kệ… (gõ không dấu cũng được)"
         value="${esc(state.stockQuery)}" autocomplete="off">
       <div class="filter-row">
-        <button class="filter-chip ${state.stockFilter === 'all' ? 'active' : ''}" data-action="filter" data-filter="all">Tất cả (${state.products.length})</button>
-        <button class="filter-chip ${state.stockFilter === 'low' ? 'active' : ''}" data-action="filter" data-filter="low">Sắp hết</button>
-        ${sizes.map((s) => `<button class="filter-chip ${state.stockFilter === 'size:' + s ? 'active' : ''}"
-          data-action="filter" data-filter="size:${esc(s)}">Size ${esc(s)}</button>`).join('')}
+        ${chip('filter-low', '', 'Sắp hết', state.stockLow)}
+        ${sizes.map((sz) => chip('filter-size', sz, 'Size ' + esc(sz), state.stockSize === sz)).join('')}
+      </div>
+      ${colors.length > 1 ? `<div class="filter-row">
+        ${colors.map((p) => chip('filter-color', normalizeName(p.colorName),
+          `<span class="dot" style="background:${esc(p.colorHex)}"></span>${esc(p.colorName)}`,
+          state.stockColor === normalizeName(p.colorName))).join('')}
+      </div>` : ''}
+      ${shelves.length > 1 ? `<div class="filter-row">
+        ${shelves.map((sh) => chip('filter-shelf', String(sh), 'Kệ ' + sh, state.stockShelf === String(sh))).join('')}
+      </div>` : ''}
+      <div class="filter-summary">
+        <span>${list.length} mã · ${totalQty} chiếc</span>
+        ${hasFilter ? '<button class="btn-ghost" data-action="filter-clear">✕ Xóa bộ lọc</button>' : ''}
       </div>
       <button class="btn-secondary" data-action="print-all">🖨 In tem QR toàn kho</button>
     </div>
@@ -371,22 +411,26 @@ function addToCart(code, qty = 1) {
   const p = productByCode(code);
   if (!p) { toast('Không tìm thấy mã ' + code); return false; }
   const next = (state.cart.get(p.code) || 0) + qty;
-  if (next > p.quantity) { toast(`${p.code} chỉ còn ${p.quantity} chiếc`); return false; }
+  const available = p.availableQty != null ? p.availableQty : p.quantity;
+  if (next > available) {
+    toast(p.reservedQty
+      ? `${p.code} còn ${p.quantity} chiếc nhưng ${p.reservedQty} chiếc đang giữ cho khách đặt`
+      : `${p.code} chỉ còn ${p.quantity} chiếc`);
+    return false;
+  }
   if (next <= 0) state.cart.delete(p.code); else state.cart.set(p.code, next);
   return true;
 }
 function renderSell() {
   const items = cartItems();
   const total = items.reduce((a, i) => a + i.qty * i.product.salePrice, 0);
-  const q = state.sellQuery.trim().toLowerCase();
   const tapList = state.products
-    .filter((p) => p.quantity > 0 && (!q ||
-      [p.code, p.name, p.colorName, p.size].join(' ').toLowerCase().includes(q)))
+    .filter((p) => (p.availableQty != null ? p.availableQty : p.quantity) > 0 && matchesQuery(p, state.sellQuery))
     .slice(0, 24);
   $('.page[data-page="sell"]').innerHTML = `
     <div class="card">
       <h2>Quét mã QR trên tem</h2>
-      <p class="sub">Đưa tem vào khung hình, app tự thêm vào giỏ. Chưa bấm xác nhận thì chưa trừ kho.</p>
+      <p class="sub">Quét liên tục từng tem, nghe tiếng bíp là đã vào giỏ. Chưa bấm xác nhận thì chưa trừ kho.</p>
       <div id="scanner-box"></div>
       <div class="btn-row" style="margin-top:12px">
         <button class="btn-primary" data-action="scan-start">📷 Mở camera quét</button>
@@ -432,6 +476,50 @@ function renderSell() {
           <span class="money" style="display:block;margin-top:6px">${fmtShort(p.salePrice)}</span></span>
       </button>`).join('')}</div>`
       : '<div class="card empty">Không có mẫu nào còn hàng khớp tìm kiếm.</div>'}
+
+    <div class="card">
+      <h2>📌 Khách đặt giữ hàng</h2>
+      <p class="sub">Giữ hàng kèm tiền cọc — app không cho bán nhầm chiếc đã có khách giữ.</p>
+      ${state.reservations.filter((r) => r.status === 'active').length
+        ? `<div class="list-rows">${state.reservations.filter((r) => r.status === 'active').map((r) => `
+          <div class="list-row"><div style="flex:1;min-width:0">
+            <strong>${esc(r.customerName)}${r.phone ? ' · ' + esc(r.phone) : ''}</strong>
+            <div class="muted small">${esc(r.name)} · ${esc(r.colorName)} · Size ${esc(r.size)} × ${r.qty}
+              · cọc ${fmt(r.deposit)}${r.pickupDate ? ' · hẹn lấy ' + esc(r.pickupDate) : ''}</div></div>
+            <button class="btn-ghost" data-action="reservation-complete" data-id="${r.id}">Khách lấy</button>
+            <button class="btn-ghost" data-action="reservation-cancel" data-id="${r.id}">Hủy giữ</button>
+          </div>`).join('')}</div>`
+        : '<p class="muted" style="margin:0 0 12px">Chưa có khách nào đặt giữ.</p>'}
+      <form id="reservation-form" class="form-grid" style="margin-top:12px">
+        <div class="form-2">
+          <label>Mã sản phẩm<input name="code" list="code-list" placeholder="AD101-DE-M" autocapitalize="characters" required></label>
+          <label>Số lượng<input name="qty" type="number" inputmode="numeric" min="1" value="1" required></label>
+        </div>
+        <div class="form-2">
+          <label>Tên khách<input name="customerName" placeholder="Chị Lan" required></label>
+          <label>Số điện thoại<input name="phone" type="tel" placeholder="09…"></label>
+        </div>
+        <div class="form-2">
+          <label>Tiền cọc (₫)<input name="deposit" type="number" inputmode="numeric" min="0" placeholder="200000"></label>
+          <label>Ngày hẹn lấy<input name="pickupDate" type="date"></label>
+        </div>
+        <datalist id="code-list">${state.products.map((x) =>
+          `<option value="${esc(x.code)}">${esc(x.name)} ${esc(x.colorName)} ${esc(x.size)}</option>`).join('')}</datalist>
+        <button class="btn-secondary" type="submit">Giữ hàng cho khách</button>
+      </form>
+    </div>
+    <div class="card">
+      <h2>🔁 Đổi size / mẫu cho khách</h2>
+      <p class="sub">Quét hoặc nhập mã áo khách trả và mã áo khách lấy, app cộng/trừ kho và tính chênh lệch.</p>
+      <form id="exchange-form" class="form-grid">
+        <div class="form-2">
+          <label>Mã khách trả<input name="returnCode" list="code-list" placeholder="AD101-DE-S" autocapitalize="characters" required></label>
+          <label>Mã khách lấy<input name="takeCode" list="code-list" placeholder="AD101-DE-M" autocapitalize="characters" required></label>
+        </div>
+        <label>Số lượng<input name="qty" type="number" inputmode="numeric" min="1" value="1" required></label>
+        <button class="btn-secondary" type="submit">Xác nhận đổi</button>
+      </form>
+    </div>
   `;
   $('#manual-code').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -446,6 +534,29 @@ function renderSell() {
     const again = $('#sell-search');
     again.focus(); again.setSelectionRange(pos, pos);
   });
+  $('#reservation-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    try {
+      await api('/api/reservations', { method: 'POST', body: {
+        code: f.get('code'), qty: +f.get('qty'), customerName: f.get('customerName'),
+        phone: f.get('phone'), deposit: +f.get('deposit') || 0, pickupDate: f.get('pickupDate') || null,
+      } });
+      await refresh(false); renderSell(); toast('Đã giữ hàng cho khách');
+    } catch (err) { toast(err.message); }
+  });
+  $('#exchange-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    try {
+      const r = await api('/api/exchange', { method: 'POST', body: {
+        returnCode: f.get('returnCode'), takeCode: f.get('takeCode'), qty: +f.get('qty'),
+      } });
+      await refresh(false); renderSell();
+      toast(r.diff > 0 ? `Đã đổi xong, khách bù thêm ${fmt(r.diff)}`
+        : r.diff < 0 ? `Đã đổi xong, trả lại khách ${fmt(-r.diff)}` : 'Đã đổi xong, không chênh lệch giá');
+    } catch (err) { toast(err.message); }
+  });
   if (state.scannerStream) attachScannerVideo();
 }
 function attachScannerVideo() {
@@ -455,6 +566,16 @@ function attachScannerVideo() {
   const video = $('#scanner-video');
   video.srcObject = state.scannerStream;
   video.play().catch(() => {});
+}
+let audioCtx = null;
+function beep() {
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const osc = audioCtx.createOscillator(); const gain = audioCtx.createGain();
+    osc.frequency.value = 1568; gain.gain.value = 0.08;
+    osc.connect(gain); gain.connect(audioCtx.destination);
+    osc.start(); osc.stop(audioCtx.currentTime + 0.12);
+  } catch { /* máy không hỗ trợ tiếng bíp */ }
 }
 async function startScanner() {
   if (state.scannerStream) { attachScannerVideo(); return; }
@@ -493,7 +614,9 @@ async function startScanner() {
         const clean = String(code).trim().toUpperCase();
         if (addToCart(clean)) {
           navigator.vibrate?.(80);
-          toast('Đã quét ' + clean + ' vào giỏ');
+          beep();
+          const count = [...state.cart.values()].reduce((a, q) => a + q, 0);
+          toast(`Đã quét ${clean} · giỏ có ${count} chiếc — quét tiếp tem khác nhé`);
           renderSell();
         }
       }
@@ -974,6 +1097,14 @@ function renderReports() {
           <div style="text-align:right"><strong>${t.sold} chiếc</strong>
             <div class="muted small">${fmtShort(t.revenue)}</div></div></div>`;
       }).join('')}</div></div>` : ''}
+    ${r.reorder && r.reorder.length ? `<div class="card"><h2>⚠️ Sắp hết theo tốc độ bán — gợi ý nhập thêm</h2>
+      <div class="list-rows">${r.reorder.map((x) => `
+        <div class="list-row">${thumbHtml(x)}
+          <div style="flex:1;min-width:0"><strong>${esc(x.name)}</strong>
+            <div class="muted small">${esc(x.colorName)} · Size ${esc(x.size)} · còn ${x.quantity}
+              · bán ${x.sold30} chiếc/30 ngày · khoảng ${x.daysLeft} ngày nữa hết</div></div>
+          <div style="text-align:right"><strong>Nhập thêm ~${x.suggestQty}</strong>
+            <div class="muted small">đủ bán 30 ngày</div></div></div>`).join('')}</div></div>` : ''}
     ${r.slowStock.length ? `<h2 class="section-title">Tồn lâu trên 60 ngày</h2>
       <div class="product-list">${r.slowStock.map(productCard).join('')}</div>` : ''}
     ${r.lowStock.length ? `<h2 class="section-title">Sắp hết hàng</h2>
@@ -1064,7 +1195,19 @@ document.addEventListener('click', async (e) => {
     switch (action) {
       case 'goto': switchTab(btn.dataset.tab); break;
       case 'close-sheet': closeSheet(); break;
-      case 'filter': state.stockFilter = btn.dataset.filter; renderStock(); break;
+      case 'filter-low': state.stockLow = !state.stockLow; renderStock(); break;
+      case 'filter-size':
+        state.stockSize = state.stockSize === btn.dataset.value ? '' : btn.dataset.value;
+        renderStock(); break;
+      case 'filter-color':
+        state.stockColor = state.stockColor === btn.dataset.value ? '' : btn.dataset.value;
+        renderStock(); break;
+      case 'filter-shelf':
+        state.stockShelf = state.stockShelf === btn.dataset.value ? '' : btn.dataset.value;
+        renderStock(); break;
+      case 'filter-clear':
+        state.stockQuery = ''; state.stockSize = ''; state.stockColor = '';
+        state.stockShelf = ''; state.stockLow = false; renderStock(); break;
       case 'detail': openDetail(code); break;
       case 'edit-product': openEditProduct(code); break;
       case 'add-cart':
@@ -1087,6 +1230,17 @@ document.addEventListener('click', async (e) => {
         await refresh(false);
         renderSell();
         toast(`Đã bán xong, thu ${fmt(result.revenue)}${result.profit != null ? ' · lãi ' + fmt(result.profit) : ''}`);
+        break;
+      }
+      case 'reservation-complete': {
+        const r = await api(`/api/reservations/${btn.dataset.id}/complete`, { method: 'POST', body: {} });
+        await refresh(false); renderSell();
+        toast(`Khách đã lấy hàng, thu thêm ${fmt(Math.max(0, r.remaining))} (đã trừ cọc ${fmt(r.deposit)})`);
+        break;
+      }
+      case 'reservation-cancel': {
+        await api(`/api/reservations/${btn.dataset.id}/cancel`, { method: 'POST', body: {} });
+        await refresh(false); renderSell(); toast('Đã hủy giữ hàng');
         break;
       }
       case 'sell-undo': {

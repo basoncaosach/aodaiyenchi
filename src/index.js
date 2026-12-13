@@ -65,6 +65,17 @@ const SCHEMA = [
      undone INTEGER NOT NULL DEFAULT 0,
      created_at TEXT NOT NULL DEFAULT (datetime('now'))
    )`,
+  `CREATE TABLE IF NOT EXISTS reservations (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     product_id INTEGER NOT NULL REFERENCES products(id),
+     code TEXT NOT NULL, qty INTEGER NOT NULL CHECK (qty > 0),
+     customer_name TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '',
+     deposit INTEGER NOT NULL DEFAULT 0, pickup_date TEXT,
+     status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','done','cancelled')),
+     note TEXT NOT NULL DEFAULT '', user_id INTEGER, username TEXT NOT NULL DEFAULT '',
+     created_at TEXT NOT NULL DEFAULT (datetime('now')), closed_at TEXT
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_reservations_status ON reservations(status, pickup_date)`,
   `CREATE TABLE IF NOT EXISTS counters (key TEXT PRIMARY KEY, value INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS idx_products_name ON products(name, color_name, size)`,
   `CREATE INDEX IF NOT EXISTS idx_movements_created ON movements(created_at)`,
@@ -147,7 +158,8 @@ function serializeProduct(p, role) {
   const out = {
     id: p.id, code: p.code, modelNo: p.model_no, name: p.name,
     colorName: p.color_name, colorHex: p.color_hex, size: p.size,
-    quantity: p.quantity, salePrice: p.sale_price,
+    quantity: p.quantity, reservedQty: p.reserved_qty || 0,
+    availableQty: p.quantity - (p.reserved_qty || 0), salePrice: p.sale_price,
     shelf: p.shelf, tier: p.tier, slot: p.slot, location: locationCode(p),
     imageId: p.image_id, createdAt: p.created_at, lastImportAt: p.last_import_at,
   };
@@ -290,7 +302,10 @@ async function handleApi(request, env, url) {
 
   /* --- sản phẩm / kho --- */
   if (path === '/api/products' && method === 'GET') {
-    const { results } = await db.prepare('SELECT * FROM products ORDER BY model_no DESC, size').all();
+    const { results } = await db.prepare(
+      `SELECT p.*, COALESCE((SELECT SUM(qty) FROM reservations r
+         WHERE r.product_id = p.id AND r.status = 'active'), 0) AS reserved_qty
+       FROM products p ORDER BY p.model_no DESC, p.size`).all();
     return json({ products: results.map((p) => serializeProduct(p, user.role)) });
   }
   const productMatch = path.match(/^\/api\/products\/(\d+)$/);
@@ -473,7 +488,12 @@ async function handleApi(request, env, url) {
     for (const [code, qty] of merged) {
       const p = byCode.get(code);
       if (!p) return err(`Không tìm thấy mã ${code}`, 404);
-      if (p.quantity < qty) return err(`${code} chỉ còn ${p.quantity} chiếc trong kho`);
+      const held = await db.prepare(
+        "SELECT COALESCE(SUM(qty),0) AS q FROM reservations WHERE product_id = ? AND status = 'active'")
+        .bind(p.id).first();
+      const available = p.quantity - (held ? held.q : 0);
+      if (available < qty) return err(
+        `${code} còn ${p.quantity} chiếc nhưng ${held ? held.q : 0} chiếc đang giữ cho khách đặt, chỉ bán được ${Math.max(0, available)}`);
     }
     const gid = groupId();
     const stmts = [];
@@ -548,6 +568,107 @@ async function handleApi(request, env, url) {
     return json({ ok: true, quantity: p.quantity + qty });
   }
 
+
+  /* --- khách đặt giữ hàng + tiền cọc --- */
+  if (path === '/api/reservations' && method === 'GET') {
+    const { results } = await db.prepare(
+      `SELECT r.*, p.name, p.color_name, p.size, p.sale_price
+       FROM reservations r JOIN products p ON p.id = r.product_id
+       ORDER BY CASE r.status WHEN 'active' THEN 0 ELSE 1 END, r.pickup_date, r.id DESC
+       LIMIT 100`).all();
+    return json({ reservations: results.map((r) => ({
+      id: r.id, code: r.code, name: r.name, colorName: r.color_name, size: r.size,
+      qty: r.qty, customerName: r.customer_name, phone: r.phone, deposit: r.deposit,
+      pickupDate: r.pickup_date, status: r.status, note: r.note,
+      salePrice: r.sale_price, username: r.username, createdAt: r.created_at,
+    })) });
+  }
+  if (path === '/api/reservations' && method === 'POST') {
+    const code = String(body.code || '').trim().toUpperCase();
+    const qty = Math.round(+body.qty || 0);
+    const customerName = String(body.customerName || '').trim();
+    if (!code || qty <= 0) return err('Thiếu mã sản phẩm hoặc số lượng giữ');
+    if (!customerName) return err('Thiếu tên khách đặt giữ');
+    const p = await db.prepare('SELECT * FROM products WHERE code = ?').bind(code).first();
+    if (!p) return err(`Không tìm thấy mã ${code}`, 404);
+    const held = await db.prepare(
+      "SELECT COALESCE(SUM(qty),0) AS q FROM reservations WHERE product_id = ? AND status = 'active'")
+      .bind(p.id).first();
+    const available = p.quantity - (held ? held.q : 0);
+    if (available < qty) return err(`${code} chỉ còn ${Math.max(0, available)} chiếc chưa có khách giữ`);
+    const r = await db.prepare(
+      `INSERT INTO reservations (product_id, code, qty, customer_name, phone, deposit,
+         pickup_date, note, user_id, username) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(p.id, code, qty, customerName, String(body.phone || '').trim(),
+        Math.max(0, Math.round(+body.deposit || 0)),
+        body.pickupDate ? String(body.pickupDate) : null,
+        String(body.note || ''), user.id, user.username).run();
+    return json({ ok: true, id: r.meta ? r.meta.last_row_id : null }, 201);
+  }
+  const resMatch = path.match(/^\/api\/reservations\/(\d+)\/(complete|cancel)$/);
+  if (resMatch && method === 'POST') {
+    const id = +resMatch[1];
+    const r = await db.prepare('SELECT * FROM reservations WHERE id = ?').bind(id).first();
+    if (!r) return err('Không tìm thấy phiếu giữ hàng', 404);
+    if (r.status !== 'active') return err('Phiếu giữ hàng này đã đóng');
+    if (resMatch[2] === 'cancel') {
+      await db.prepare(
+        "UPDATE reservations SET status = 'cancelled', closed_at = datetime('now') WHERE id = ?")
+        .bind(id).run();
+      return json({ ok: true, status: 'cancelled' });
+    }
+    const p = await db.prepare('SELECT * FROM products WHERE id = ?').bind(r.product_id).first();
+    if (!p || p.quantity < r.qty) return err('Tồn kho không đủ để giao hàng đã giữ');
+    const total = r.qty * p.sale_price;
+    await db.batch([
+      db.prepare("UPDATE products SET quantity = quantity - ?, updated_at = datetime('now') WHERE id = ?")
+        .bind(r.qty, p.id),
+      db.prepare(
+        `INSERT INTO movements (product_id, code, type, qty_delta, qty_after, unit_cost, unit_price, user_id, username, note, group_id)
+         VALUES (?, ?, 'sale', ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .bind(p.id, r.code, -r.qty, p.quantity - r.qty, p.cost_price, p.sale_price,
+          user.id, user.username, `Khách ${r.customer_name} lấy hàng đặt giữ, cọc ${r.deposit}`, groupId()),
+      db.prepare("UPDATE reservations SET status = 'done', closed_at = datetime('now') WHERE id = ?")
+        .bind(id),
+    ]);
+    return json({ ok: true, status: 'done', total, deposit: r.deposit, remaining: total - r.deposit });
+  }
+
+  /* --- đổi size/mẫu cho khách --- */
+  if (path === '/api/exchange' && method === 'POST') {
+    const returnCode = String(body.returnCode || '').trim().toUpperCase();
+    const takeCode = String(body.takeCode || '').trim().toUpperCase();
+    const qty = Math.round(+body.qty || 0);
+    if (!returnCode || !takeCode || qty <= 0) return err('Thiếu mã trả, mã lấy hoặc số lượng');
+    if (returnCode === takeCode) return err('Mã trả và mã lấy đang trùng nhau');
+    const oldP = await db.prepare('SELECT * FROM products WHERE code = ?').bind(returnCode).first();
+    const newP = await db.prepare('SELECT * FROM products WHERE code = ?').bind(takeCode).first();
+    if (!oldP) return err(`Không tìm thấy mã trả ${returnCode}`, 404);
+    if (!newP) return err(`Không tìm thấy mã lấy ${takeCode}`, 404);
+    const held = await db.prepare(
+      "SELECT COALESCE(SUM(qty),0) AS q FROM reservations WHERE product_id = ? AND status = 'active'")
+      .bind(newP.id).first();
+    if (newP.quantity - (held ? held.q : 0) < qty) return err(`${takeCode} không đủ hàng chưa giữ để đổi`);
+    const gid = groupId();
+    await db.batch([
+      db.prepare("UPDATE products SET quantity = quantity + ?, updated_at = datetime('now') WHERE id = ?")
+        .bind(qty, oldP.id),
+      db.prepare(
+        `INSERT INTO movements (product_id, code, type, qty_delta, qty_after, unit_cost, unit_price, user_id, username, note, group_id)
+         VALUES (?, ?, 'return', ?, ?, ?, ?, ?, ?, 'Khách đổi size/mẫu — trả lại', ?)`)
+        .bind(oldP.id, returnCode, qty, oldP.quantity + qty, oldP.cost_price, oldP.sale_price,
+          user.id, user.username, gid),
+      db.prepare("UPDATE products SET quantity = quantity - ?, updated_at = datetime('now') WHERE id = ?")
+        .bind(qty, newP.id),
+      db.prepare(
+        `INSERT INTO movements (product_id, code, type, qty_delta, qty_after, unit_cost, unit_price, user_id, username, note, group_id)
+         VALUES (?, ?, 'sale', ?, ?, ?, ?, ?, ?, 'Khách đổi size/mẫu — lấy mới', ?)`)
+        .bind(newP.id, takeCode, -qty, newP.quantity - qty, newP.cost_price, newP.sale_price,
+          user.id, user.username, gid),
+    ]);
+    return json({ ok: true, diff: qty * (newP.sale_price - oldP.sale_price) });
+  }
+
   /* --- lịch sử --- */
   if (path === '/api/movements' && method === 'GET') {
     const limit = Math.min(500, Math.max(1, +url.searchParams.get('limit') || 100));
@@ -607,7 +728,24 @@ async function handleApi(request, env, url) {
     const { results: byShelf } = await db.prepare(
       `SELECT shelf, COUNT(*) AS codes, SUM(quantity) AS qty, SUM(quantity*sale_price) AS value
        FROM products WHERE shelf IS NOT NULL GROUP BY shelf ORDER BY shelf`).all();
+    const { results: sold30 } = await db.prepare(
+      `SELECT p.*, COALESCE(SUM(CASE WHEN m.type = 'sale' AND m.undone = 0
+           AND m.created_at >= datetime('now', '-30 days') THEN -m.qty_delta ELSE 0 END), 0) AS sold30
+       FROM products p LEFT JOIN movements m ON m.product_id = p.id
+       GROUP BY p.id`).all();
+    const reorder = sold30
+      .map((p) => {
+        const perDay = p.sold30 / 30;
+        const daysLeft = perDay > 0 ? Math.floor(p.quantity / perDay) : null;
+        const suggestQty = Math.max(0, Math.ceil(p.sold30 - p.quantity));
+        return { p, sold30: p.sold30, daysLeft, suggestQty };
+      })
+      .filter((x) => x.sold30 >= 3 && x.daysLeft != null && x.daysLeft < 21 && x.suggestQty > 0)
+      .sort((a, b) => a.daysLeft - b.daysLeft).slice(0, 10)
+      .map((x) => ({ ...serializeProduct(x.p, user.role), sold30: x.sold30,
+        daysLeft: x.daysLeft, suggestQty: x.suggestQty }));
     const out = {
+      reorder,
       totals: {
         codes: totals.codes, qty: totals.qty, valueSale: totals.value_sale,
         ...(isOwner ? { valueCost: totals.value_cost } : {}),

@@ -188,3 +188,43 @@ test('sai mật khẩu bị từ chối', async () => {
   const r = await call('POST', '/api/login', { username: 'chu', password: 'sai-roi' });
   assert.equal(r.status, 401);
 });
+
+test('đặt giữ hàng + cọc chặn bán nhầm, giao hàng trừ kho', async () => {
+  const list = await call('GET', '/api/products', null, ownerCookie);
+  const m = list.data.products.find((p) => p.code === 'AD101-DE-M');
+  const before = m.quantity;
+  const r = await call('POST', '/api/reservations', {
+    code: 'AD101-DE-M', qty: before, customerName: 'Chị Lan', phone: '0901234567',
+    deposit: 200000, pickupDate: '2026-12-20',
+  }, ownerCookie);
+  assert.equal(r.status, 201);
+  const blocked = await call('POST', '/api/sell',
+    { items: [{ code: 'AD101-DE-M', qty: 1 }] }, ownerCookie);
+  assert.equal(blocked.status, 400);
+  const resList = await call('GET', '/api/reservations', null, ownerCookie);
+  const active = resList.data.reservations.find((x) => x.status === 'active');
+  assert.equal(active.customerName, 'Chị Lan');
+  const done = await call('POST', `/api/reservations/${active.id}/complete`, {}, ownerCookie);
+  assert.equal(done.status, 200);
+  assert.equal(done.data.remaining, done.data.total - 200000);
+  const after = await call('GET', '/api/products', null, ownerCookie);
+  assert.equal(after.data.products.find((p) => p.code === 'AD101-DE-M').quantity, 0);
+});
+
+test('đổi size cộng mã cũ trừ mã mới và tính chênh lệch', async () => {
+  const before = await call('GET', '/api/products', null, ownerCookie);
+  const s0 = before.data.products.find((p) => p.code === 'AD101-DE-S').quantity;
+  const l0 = before.data.products.find((p) => p.code === 'AD101-DE-L').quantity;
+  const r = await call('POST', '/api/exchange',
+    { returnCode: 'AD101-DE-S', takeCode: 'AD101-DE-L', qty: 1 }, ownerCookie);
+  assert.equal(r.status, 200);
+  const after = await call('GET', '/api/products', null, ownerCookie);
+  assert.equal(after.data.products.find((p) => p.code === 'AD101-DE-S').quantity, s0 + 1);
+  assert.equal(after.data.products.find((p) => p.code === 'AD101-DE-L').quantity, l0 - 1);
+});
+
+test('báo cáo có gợi ý nhập thêm theo tốc độ bán', async () => {
+  const r = await call('GET', '/api/reports', null, ownerCookie);
+  assert.equal(r.status, 200);
+  assert.ok(Array.isArray(r.data.reorder));
+});

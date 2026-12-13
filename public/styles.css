@@ -204,3 +204,8 @@ input[type=color].color-input{width:46px;height:42px;padding:3px;border-radius:1
 .dup-warning.similar{background:rgba(59,130,246,.10);border-color:rgba(59,130,246,.40)}
 .dup-warning p{margin:8px 0 0}
 #dup-hint:empty{display:none}
+
+.filter-summary{display:flex;align-items:center;justify-content:space-between;gap:10px;
+  color:var(--muted);font-size:14px;font-weight:600;padding:2px 2px 0}
+.filter-chip .dot{width:12px;height:12px;border-radius:50%;display:inline-block;
+  border:1px solid var(--border);vertical-align:-1px;margin-right:6px}
